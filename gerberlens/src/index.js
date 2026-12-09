@@ -1,0 +1,459 @@
+import { gzipSync } from 'node:zlib';
+import { listSources, pageHardware, selectionIds, sourcesVisible } from './confluence.js';
+import { stageChunk, finishUpload } from './uploads.js';
+import Resolver from '@forge/resolver';
+import { route } from '@forge/api';
+import { kvs } from '@forge/kvs';
+import { mapHealth, diffBoards, boardSummary } from './pcb/review.mjs';
+import {
+  uiClient,
+  actionClient,
+  permissionClient,
+  json,
+  issueInfo,
+  requirePermission,
+  filesFor,
+  importAttachments,
+  sampleAttachments,
+  projectIssues,
+  boardIssues,
+  createFollowup,
+} from './jira.js';
+import {
+  records,
+  saveReview,
+  review,
+  addPin,
+  pinsFor,
+  pinKey,
+  taskKey,
+  withTaskReservation,
+} from './storage.js';
+
+const resolver = new Resolver();
+const active = (boards) => boards.b || boards.a || boards.art;
+const differences = (boards) => diffBoards(boards.a, boards.b);
+const refs = (boards) => [...(boards.b?.components || []), ...(boards.a?.components || [])];
+function text(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
+    throw Error('Enter ' + label + ' (1–' + max + ' characters).');
+  return value.trim();
+}
+function problem(code, message) {
+  return Object.assign(Error(message), { code });
+}
+async function current(issue, client, allowDiscovery = false, guard = client) {
+  const stored = await review(issue, false, guard);
+  if (stored?.cleared)
+    throw problem('IMPORT_REQUIRED', 'The review was cleared. Import hardware to start a new review.');
+  if (stored?.stale)
+    throw problem('SOURCE_UNAVAILABLE', 'Import the current attachments in the GerberLens issue panel.');
+  if (stored?.boards) return stored;
+  const files = filesFor(issue);
+  if (stored?.indexedOnly)
+    return {
+      ...(await importAttachments(client, [...files, ...(stored.library || [])], stored.selection)),
+      library: stored.library,
+    };
+  if (!files.length)
+    throw problem(
+      'NO_HARDWARE',
+      'This issue has no supported hardware attachments. Upload a board in GerberLens.',
+    );
+  if (allowDiscovery) {
+    const pcb = files.filter((f) => /\.kicad_pcb$/i.test(f.name));
+    if (pcb.length === 1) return importAttachments(client, files, { a: pcb[0].id });
+    if (!pcb.length) return importAttachments(client, files, { art: files.map((f) => f.id) });
+  }
+  throw problem(
+    'IMPORT_REQUIRED',
+    'Import the available hardware attachments in the GerberLens issue panel first.',
+  );
+}
+function component(boards, ref, revision) {
+  const board = boards[revision];
+  const options = board ? board.components : refs(boards);
+  const result = options.find((c) => c.ref.toUpperCase() === String(ref).toUpperCase());
+  if (!result) throw Error('Unknown component on the imported board: ' + ref);
+  return result;
+}
+async function live(client, guard, issue, boards) {
+  const filenames = [boards.a?.name, boards.b?.name].filter(Boolean);
+  const all = await boardIssues(client, guard, issue, filenames);
+  return mapHealth(refs(boards), all, { includeUnmatched: true });
+}
+async function newPin(issue, guard, input, boards, origin = 'jira') {
+  await requirePermission(guard, issue.key, ['EDIT_ISSUES']);
+  const c = component(boards, input.componentRef, input.revision);
+  const severity = String(input.severity || '').toLowerCase();
+  if (!['info', 'warning', 'blocker'].includes(severity))
+    throw Error('Choose info, warning or blocker severity.');
+  return addPin(issue.id, {
+    origin,
+    componentRef: c.ref,
+    x: c.x,
+    y: c.y,
+    note: text(input.note, 'a review note', 1500),
+    severity,
+  });
+}
+async function newTask(issue, client, guard, input, boards) {
+  await requirePermission(guard, issue.key, ['CREATE_ISSUES']);
+  const pin = input.number ? await kvs.get(pinKey(issue.id, Number(input.number))) : null;
+  if (input.number && !pin) throw Error('This review pin is unavailable.');
+  const c =
+    !pin && input.componentRef === 'BOARD' && differences(boards).some((d) => d.ref === 'BOARD')
+      ? { ref: 'BOARD' }
+      : component(boards, pin?.componentRef || input.componentRef);
+  const summary = pin
+    ? 'Review ' + c.ref + ' · ' + pin.note.slice(0, 180)
+    : text(input.summary, 'a summary', 240);
+  const description = pin ? pin.note : text(input.description, 'a description', 4000);
+  const id = pin ? 'pin-' + pin.number : JSON.stringify([c.ref, summary, description]);
+  const key = taskKey(issue.id, id);
+  return withTaskReservation(
+    key,
+    (markSubmitted) =>
+      createFollowup(
+        client,
+        guard,
+        issue,
+        { summary, description, componentRef: c.ref, operation: key },
+        differences(boards),
+        markSubmitted,
+      ),
+    () => recoverTask(client, issue, key),
+  );
+}
+async function recoverTask(client, issue, key) {
+  // Jira properties are committed in the create request. Recover the issue key after a lost response.
+  let token;
+  do {
+    const body = {
+      jql: 'parent = ' + issue.key + ' OR issue in linkedIssues("' + issue.key + '")',
+      fields: ['issuetype'],
+      properties: ['gerberlens.operation'],
+      maxResults: 100,
+      nextPageToken: token,
+    };
+    const result = await json(client, route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const match = result.issues.find((i) => i.properties?.['gerberlens.operation'] === key);
+    if (match) return { key: match.key, type: match.fields.issuetype.name, parent: issue.key };
+    token = result.nextPageToken;
+  } while (token);
+}
+async function pinList(issue) {
+  const list = await pinsFor(issue.id);
+  return Promise.all(
+    list.map(async (p) => {
+      const task = await kvs.get(taskKey(issue.id, 'pin-' + p.number));
+      return { ...p, task: task?.key || null };
+    }),
+  );
+}
+async function panel(issue, client) {
+  let stored = await review(issue, true, client);
+  if (stored?.indexedOnly) {
+    const { sources } = await importAttachments(
+      client,
+      [...filesFor(issue), ...(stored.library || [])],
+      stored.selection,
+      {
+        includeModels: false,
+      },
+    );
+    stored = {
+      selection: stored.selection,
+      library: stored.library,
+      sourcePack: gzipSync(JSON.stringify(sources)).toString('base64'),
+    };
+  }
+  return {
+    issueKey: issue.key,
+    projectKey: issue.fields.project.key,
+    files: filesFor(issue),
+    ...(stored || {}),
+    pins: stored?.sourcePack ? await pinList(issue) : [],
+  };
+}
+async function hub(client, project) {
+  const [meta, issues] = await Promise.all([
+    records('project:' + project.id + ':'),
+    projectIssues(client, client, project.id, true),
+  ]);
+  const visible = new Map(issues.map((i) => [String(i.id), i]));
+  const boards = [];
+  const blockers = new Set();
+  for (const row of meta) {
+    const item = visible.get(String(row.issueId));
+    if (!item) continue;
+    if (row.cleared || !(await sourcesVisible(item, row.selection, row.library, client))) continue;
+    const related = await boardIssues(client, client, item, row.filenames || [row.name], issues);
+    const health = mapHealth(
+      row.refs.map((ref) => ({ ref })),
+      related,
+      { includeUnmatched: true },
+    );
+    for (const ticket of health.linked) if (ticket.state === 'blocker') blockers.add(ticket.key);
+    boards.push({
+      issueKey: item.key,
+      name: row.name,
+      components: row.componentCount ?? row.refs.length,
+      flags: row.flags,
+      openPins: (await pinsFor(row.issueId)).filter((p) => !p.resolved).length,
+    });
+  }
+  return { projectKey: project.key, boards, blockers: blockers.size };
+}
+function define(name, handle) {
+  resolver.define(name, async ({ context, payload }) => {
+    try {
+      const client = uiClient(),
+        project = context.extension.project;
+      if (name === 'hub') return { data: await hub(client, project) };
+      const key = context.extension.issue?.key || (project?.id ? payload?.issueKey : null);
+      if (!key) throw Error('Open this action from the Jira board review issue.');
+      const issue = await issueInfo(client, key);
+      if (project && String(project.id) !== String(issue.fields.project.id))
+        throw Error('Choose a board review in this project.');
+      return { data: await handle(issue, client, payload || {}, context) };
+    } catch (error) {
+      return { error: error.message };
+    }
+  });
+}
+define('hub');
+define('stage-chunk', stageChunk);
+define('finish-upload', finishUpload);
+define('panel', panel);
+define('pins', async (issue, client) => {
+  const stored = await review(issue, true, client);
+  if (!stored || stored.stale || stored.cleared)
+    throw Error('Import the current attachments before reading pins.');
+  return pinList(issue);
+});
+define('live', async (issue, client) => {
+  const { boards } = await current(issue, client);
+  const [health, pins] = await Promise.all([live(client, client, issue, boards), pinList(issue)]);
+  return { health, pins };
+});
+define('listConfluenceHardwareSources', listSources);
+
+// Serialize revision edits on an ECO so independent uploads merge against the committed selection.
+async function editReview(issue, client, operation) {
+  await requirePermission(client, issue.key, ['EDIT_ISSUES']);
+  const key = 'import-lock:' + issue.id;
+  try {
+    await kvs.set(key, true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 2, unit: 'MINUTES' } });
+  } catch (e) {
+    if (await kvs.get(key)) throw Error('Another import is in progress. Retry after it finishes.');
+    throw e;
+  }
+  try {
+    return await operation();
+  } finally {
+    await kvs.delete(key);
+  }
+}
+function appendUpload(current, input) {
+  const next = { ...current, art: [...new Set([current.art || [], input.art || []].flat())] };
+  if (input.b) {
+    next.a = input.a;
+    next.b = input.b;
+  } else if (input.a && ![next.a, next.b].includes(input.a)) {
+    if (!next.a) next.a = input.a;
+    else if (!next.b) next.b = input.a;
+    else throw Error('Both revisions are loaded. Open Import → Jira to choose which revision to replace.');
+  }
+  return next;
+}
+for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence', 'clear-review'])
+  define(name, (issue, client, input) =>
+    editReview(issue, client, async () => {
+      if (name === 'clear-review') {
+        const empty = { cleared: true };
+        await kvs
+          .transact()
+          .set('review:' + issue.id, empty)
+          .set('artwork:' + issue.id, empty)
+          .set('project:' + issue.fields.project.id + ':' + issue.id, empty)
+          .execute();
+        return panel(issue, client);
+      }
+      const previous = await review(issue, true, client);
+      if (
+        previous?.stale &&
+        (name === 'append-upload' ||
+          (name === 'importFromConfluence' && !input.revAAttachmentId && !input.revBAttachmentId))
+      )
+        throw Error(
+          'A loaded source is unavailable. Clear the review or select replacement revisions first.',
+        );
+      const current = previous?.selection || {};
+      const { expectedSelection, ...requested } = input;
+      if (expectedSelection && JSON.stringify(expectedSelection) !== JSON.stringify(current))
+        throw Error('The review changed. Reopen Import to see the current selection.');
+      let library = previous?.library || [],
+        files = filesFor(issue),
+        selection;
+      if (name === 'sample') {
+        ({ files, selection } = await sampleAttachments(client, issue));
+      } else if (name === 'append-upload') {
+        selection = appendUpload(current, input);
+      } else if (name === 'importFromConfluence') {
+        const { files: available, page } = await pageHardware(client, String(input.pageId));
+        const find = (id) => {
+          const file = available.find((f) => f.attachmentId === String(id) || f.id === id);
+          if (!file) throw Error('Choose an attachment from the selected Confluence page.');
+          return file.id;
+        };
+        library = [...new Map([...library, ...available].map((f) => [f.id, f])).values()];
+        selection = { ...current };
+        for (const [slot, key] of [
+          ['a', 'revAAttachmentId'],
+          ['b', 'revBAttachmentId'],
+        ]) {
+          if (input[key] !== undefined) selection[slot] = input[key] ? find(input[key]) : '';
+        }
+        if (input.gerberAttachmentIds !== undefined) {
+          if (!Array.isArray(input.gerberAttachmentIds))
+            throw Error('Choose fabrication files from this page.');
+          const foreign = [current.art || []].flat().filter((id) => !id.startsWith('cf:' + page.id + ':'));
+          selection.art = [...new Set([...foreign, ...input.gerberAttachmentIds.map(find)])];
+        }
+      } else selection = { ...current, ...requested };
+      const selectedIds = new Set(selectionIds(selection));
+      library = library.filter((f) => selectedIds.has(f.id));
+      const result = await importAttachments(client, [...files, ...library], selection);
+      await saveReview(
+        issue,
+        result.selection,
+        result.boards,
+        differences(result.boards),
+        result.sources,
+        library,
+      );
+      return panel(await issueInfo(client, issue.key), client);
+    }),
+  );
+define('pin', async (issue, client, input) =>
+  newPin(issue, client, input, (await current(issue, client)).boards),
+);
+define('task', async (issue, client, input) =>
+  newTask(issue, client, client, input, (await current(issue, client)).boards),
+);
+define('resolve', async (issue, client, input) => {
+  await requirePermission(client, issue.key, ['EDIT_ISSUES']);
+  await current(issue, client);
+  const key = pinKey(issue.id, Number(input.number)),
+    pin = await kvs.get(key);
+  if (!pin) throw Error('Review pin no longer exists.');
+  await kvs.set(key, { ...pin, resolved: true });
+  return true;
+});
+export const handler = resolver.getDefinitions();
+
+// Shared entry point for the five tool definitions on both the agent and the MCP module.
+async function action(name, input, context) {
+  try {
+    const guard = permissionClient(context),
+      client = actionClient();
+    const key = input.issueKey || input.context?.jira?.issueKey;
+    const visible = await issueInfo(guard, key);
+    const issue = await issueInfo(client, visible.key);
+    issue.fields.attachment = visible.fields.attachment;
+    if (input.projectKey && issue.fields.project.key.toUpperCase() !== String(input.projectKey).toUpperCase())
+      throw Error('The board review belongs to a different project.');
+    const { boards, library = [] } = await current(
+      issue,
+      client,
+      ['summary', 'diff', 'health'].includes(name),
+      guard,
+    );
+    const releaseFiles = library.map(({ pageTitle, pageUrl, name, version }) => ({
+      pageTitle,
+      pageUrl,
+      name,
+      version,
+    }));
+    const board = active(boards);
+    if (board.format === 'gerber' && ['pin', 'task'].includes(name))
+      throw problem(
+        'NO_COMPONENTS',
+        'Gerber artwork has no component references. Import a KiCad board to target a component.',
+      );
+    if (name === 'summary')
+      return {
+        issueKey: issue.key,
+        ...(releaseFiles.length ? { releaseFiles } : {}),
+        ...boardSummary(board, await pinsFor(issue.id)),
+        ...(board.format === 'gerber'
+          ? { layers: board.layers.map(({ name, layer }) => ({ name, layer })) }
+          : {}),
+      };
+    if (name === 'diff') {
+      if (!boards.a || !boards.b)
+        throw problem('TWO_REVISIONS_REQUIRED', 'Import both KiCad revisions to compare their components.');
+      return {
+        issueKey: issue.key,
+        from: boards.a.name,
+        to: boards.b.name,
+        ...(releaseFiles.length ? { releaseFiles } : {}),
+        changes: differences(boards),
+      };
+    }
+    if (name === 'health') {
+      const health =
+        board.format === 'gerber'
+          ? { byRef: {}, linked: [], blockers: 0, note: 'Artwork has no component references.' }
+          : await live(client, guard, issue, boards);
+      const parts = new Map(
+        refs(boards)
+          .reverse()
+          .map((c) => [c.ref, c]),
+      );
+      const affected = Object.keys(health.byRef).map((ref) => ({
+        ref,
+        value: parts.get(ref)?.value,
+        ...health.byRef[ref],
+      }));
+      return {
+        issueKey: issue.key,
+        projectKey: issue.fields.project.key,
+        format: board.format,
+        componentCount: board.components.length,
+        ...health,
+        affected,
+      };
+    }
+    const c = component(boards, input.componentRef);
+    const changes = differences(boards).filter((d) => d.ref === c.ref);
+    const result =
+      name === 'pin'
+        ? await newPin(issue, guard, input, boards, 'rovo')
+        : await newTask(issue, client, guard, input, boards);
+    return {
+      ...result,
+      issueKey: issue.key,
+      componentRef: c.ref,
+      value: c.value,
+      impactFlags: [...new Set(changes.map((d) => d.type))],
+      changes,
+    };
+  } catch (error) {
+    return {
+      error: error.message,
+      code: error.code || (error.status ? 'JIRA_' + error.status : 'REVIEW_ERROR'),
+      issueKey: input?.issueKey || null,
+    };
+  }
+}
+export const summary = (input, context) => action('summary', input, context);
+export const diff = (input, context) => action('diff', input, context);
+export const health = (input, context) => action('health', input, context);
+export const pin = (input, context) => action('pin', input, context);
+export const task = (input, context) => action('task', input, context);

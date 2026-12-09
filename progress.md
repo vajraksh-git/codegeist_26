@@ -1,0 +1,113 @@
+# GerberLens implementation tracker
+
+Updated 7 December 2026. The Forge app lives in `gerberlens/`.
+
+| Plan step | State | Evidence |
+| --- | --- | --- |
+| 1. Inspect the starter | Complete | Confirmed Forge CLI 16.1.0 and Node 24. Preserved the registered app ID. Baseline lint found a missing UI build and missing Rovo metadata. |
+| 2. Build and test the hardware engine | Complete | KiCad parsing, RS-274X plotting, Gerber ZIP import and deterministic diffs pass six Node test groups. An independent kiutils reader opened the 18- and 19-footprint boards. |
+| 3. Implement Forge, Jira and Rovo | Complete locally | Five shared actions serve the agent and MCP. Six additional workflow tests cover the actual handlers with Jira and KVS test doubles, including access checks, concurrent pins, subtask fallback and recovery after a lost create response. |
+| 4. Build and inspect the Custom UI | Complete locally | A clean `npm ci` and `npm run build` succeeded. Both Jira modules point to the verified Vite resource. The production bundle passed a browser smoke test under a same-origin CSP. |
+| 5. Validate the finished manifest | Complete | `forge lint` returned **No issues found**. The installed CLI's webpack configuration compiled the backend and all six handler exports loaded. The original app ID, local icon, relative JS/CSS paths and five tool registrations were checked. |
+| 6. Supply deployment commands and verification checklist | Complete | The [runbook](gerberlens/README.md) includes install and upgrade commands, all five MCP inputs, Jira and Rovo checks, and a five-minute walkthrough. |
+
+## Verification evidence
+
+- **12 automated tests passed.** The sample loader uploads the original files and calls the attachment importer with Jira's returned IDs. The integration test checks byte identity and compares the two import results.
+- **The 78 × 48 mm sample has four revision impacts.** U1 pin 14 changes from PA2 to PA5. R14 changes from 10k to 4.7k. J1 moves 2.5 mm. C12 is added in Rev B.
+- **Browser checks passed** for sample loading, pointer selection and panning, revision and layer switches, Gerber pixels, zoom and fit, diff selection, pin creation, Jira follow-up, attachment re-import and Board Hub totals. The mobile layout fit at 390 px. The run used the production frontend and actual resolver code with local Jira and KVS substitutes.
+- **CSP and scope** were checked with locally bundled scripts, styles and artwork. The browser run reported zero CSP violations. Jira remains the destination for full ticket details, workflow and assignees.
+
+## Remaining on the target site
+
+- [ ] Deploy to the development environment and install or upgrade on the Forge demo site.
+- [ ] Import the samples and a separate hardware attachment. Verify persisted pins, live issue status colors, real Jira follow-ups and project totals.
+- [ ] Invoke all five actions in Rovo Chat with a site account.
+- [ ] Enable external tools in Atlassian Administration, connect an MCP client through OAuth and repeat the read and write checks.
+- [ ] If pursuing the Marketplace bonus, complete the separate listing and publication process.
+
+## 8 December 2026 · Release polish and cross-silo library
+
+The project owner verified the existing Jira panel, Board Hub, Rovo Agent and all five MCP tools on one-atlas-gztm.atlassian.net. The ECAD palette, semantic diff, upload validation, sample fallback, skill and submission pack are present. The pre-library Node suite passed all 21 tests. The production Vite build retained the CommonJS factory unwrap and replaced the two tracespace dynamic global lookups with globalThis.
+
+- [x] Read the existing tracker, manifest, runbook and submission copy.
+- [ ] Add permission-checked Confluence discovery, versioned release import and page attribution.
+- [ ] Consolidate the import controls and preserve existing revisions while adding fabrication layers.
+- [ ] Parallelize indexed upload chunks and collapse nonfatal parser notes.
+- [ ] Run the updated test suite, production build, browser CSP smoke test and Forge lint. Record local results separately from the installed-site checks.
+
+### Cross-silo implementation checkpoint
+
+- [x] Implemented same-site linked pages, title search, paginated attachment discovery, version-pinned downloads, source attribution and shared Jira/Confluence import. Local permission-revocation tests cover the panel, Hub and all five actions.
+- [x] Consolidated Jira, Confluence and Upload into one drawer. Added persistent revision choices, fabrication checkbox chips, inner copper and incremental stacking, collapsed parser notes and a ticket-level Clear.
+- [x] Replaced serial uploads with four bounded workers. Each 320 KiB base64 request is stored in pieces below the 240 KiB KVS value limit. Out-of-order completion reproduced the original bytes in Jira.
+- [x] Updated the judge guide, Marketplace copy, Devpost text and four-minute recording script. CLI lint reported zero warnings and errors plus the expected new-scope approval. The explicit major-version approval passed.
+
+### Changed-file inventory for the release polish and library
+
+Paths below are relative to the Forge app except for the workspace tracker.
+
+| File | Change |
+| --- | --- |
+| `manifest.yml` | Kept the registered app ID and five tool registrations. Declared required Jira, optional same-site Confluence and three Confluence read scopes. |
+| `src/confluence.js` | Discovers linked pages, searches titles, follows attachment pagination, checks caller visibility and downloads the chosen attachment version. |
+| `src/index.js` | Shares import, access and source checks across the panel, Hub and actions. Registers library, additive upload and clear resolvers. Prevents overlapping edits from silently replacing an active review. |
+| `src/jira.js` | Shares the attachment pipeline for samples, uploads, versioned Confluence files and multi-layer selections. |
+| `src/storage.js` | Keeps source ownership and selection with the cached model. Dense reviews retain a source index. |
+| `src/uploads.js` | Validates chunk indices and content hash, stages bounded KVS values and reserves the Jira upload against concurrent retries. |
+| `src/pcb/uploads.mjs` | Shares supported extensions, direct-upload limits, chunk size and revision ordering. |
+| `src/pcb/kicad.mjs` | Handles plated, unplated and slotted pad drills and modern fill flags. |
+| `src/pcb/import.mjs` | Preserves both Gerber factory unwraps and imports standalone artwork, mask, inner copper, drill files and ZIP sets. |
+| `src/pcb/layers.mjs` | Uses filenames and Gerber attributes to classify fabrication layers and label picker chips. |
+| `src/pcb/open-review.mjs` | Opens original source bytes in the browser and composes multi-file artwork. |
+| `src/pcb/review.mjs` | Adds semantic change categories to deterministic cross-team diff evidence. |
+| `static/frontend/vite.config.js` | Exposes both tracespace factories to ES modules and replaces their legacy dynamic global lookup for CSP. |
+| `static/frontend/src/Board.jsx` | Draws the ECAD palette, mask themes, drilled pads, diff ghosts and fabrication stack in a stable layer order. |
+| `static/frontend/src/gerber.js` | Draws copper flashes in gold and preserves per-layer polarity. |
+| `static/frontend/src/main.jsx` | Hosts the two-button header, source links, pin filters, semantic legend, empty state and collapsed parser notes. |
+| `static/frontend/src/ImportDrawer.jsx` | Provides the Jira, Confluence and Upload tabs, preset revision slots, labeled fabrication checkboxes, sample and Clear. |
+| `static/frontend/src/upload.js` | Sends up to four indexed chunks at once, tracks completions, and merges the resulting Jira attachments. |
+| `static/frontend/src/style.css` | Styles the graphite board surface, responsive header, import drawer, layer chips and review legend. |
+| `tests/forge-fixture.mjs` | Models paginated Confluence pages, version-specific downloads, permission revocation and the KVS value limit. |
+| `tests/readiness.test.mjs` | Covers KiCad versions, semantic diffs, upload validation, byte identity and the five actions on single, empty and artwork-only ECOs. |
+| `tests/library.test.mjs` | Covers source discovery, mixed-source stacking, revision preservation, stale edits, revocation, Clear and out-of-order upload completions. |
+| `tests/browser-fixture.mjs` | Serves the built assets with strict CSP and supplies local Jira, Confluence and KVS responses to the real resolvers. |
+| `tests/browser_smoke.py` | Exercises the drawer, upload and drop, Confluence release selection, Gerber pixels, notes, pins, tasks, Hub and 365 px layout. Accepts a large real board for pan/zoom timing. |
+| `skill.md` | Provides IDE MCP connection commands, source permissions, evidence interpretation and write workflows. |
+| `README.md` | Documents architecture, source and size limits, judge workflows, scope upgrade and the restricted-page release check. |
+| `SUBMISSION.md` | Contains Marketplace and Devpost copy and a four-minute demo built around a linked Confluence release. |
+| `../progress.md` | Appends dated milestones, verification evidence and remaining site and publication checks. |
+
+### Final gate · 8 December 2026
+
+| Check | Result |
+| --- | --- |
+| Node tests | **25 passed, 0 failed, 0 skipped.** Includes all 21 previous tests and four new cross-product and transport tests. |
+| Vite production build | Passed from `static/frontend`, 254 modules transformed. The relative asset paths resolve under the manifest resource. |
+| Production browser smoke | Passed in Edge under same-origin CSP with zero policy violations or uncaught JavaScript errors. Used the actual built frontend and handlers with local Jira, Confluence and KVS substitutes. Verified the two header buttons, real file pick/drop, linked pages and title search, mixed sources, retained revisions, semantic diff, collapsed parser notes, Clear, pin scopes, Jira follow-up, Hub and narrow layout. |
+| Large board | The 189-component KiCad 8 video board opened through the native attachment flow. Scripted pan/zoom frame intervals on this machine were **17.0 ms median and 25.2 ms p95** in the final run. |
+| Forge lint | Plain lint reported **0 errors, 0 warnings, 1 major-version approval** for the added scopes. `forge lint --approve MAJOR_VERSION_RULE` exited 0 with **No issues found**. |
+| Backend and skill | The installed Forge CLI webpack configuration compiled all six handler exports. The skill validator passed. |
+| Site baseline | Read-only installation inventory lists Jira development major version 2 at one-atlas-gztm.atlassian.net. The cross-silo release was exercised locally and is ready for deployment. |
+
+**Remaining release work**
+
+- [ ] Deploy this build, upgrade the existing demo-site Jira installation and connect optional Confluence on that site. Commands appear in the README.
+- [ ] On the upgraded site, import a restricted release from its Confluence page. Repeat the panel, Hub, Chat and IDE checks with accounts that have and lack page access. Record end-to-end upload time on the site if reporting a speedup.
+- [ ] For a production listing, verify eligibility on the deployed version, meet the multi-app paid-listing requirement, record the four-minute demo and submit the Marketplace and Devpost entries.
+
+## 9 December 2026 · Board review UX and Jira issue scope
+
+- [x] Scoped the panel, Board Hub and MCP health results to visible Jira links, children and explicit board identifiers. Added a regression test for unrelated boards sharing U1.
+- [x] Removed the Hub shortcut and replaced user-facing ECO labels. Muted the Confluence source link and limited the Jira status legend to statuses present on the viewed board.
+- [x] Added component categories in the inspector, diff and canvas. The inspector shows changed pins inline and keeps the full pin list collapsed by default.
+- [x] Renamed the GerberLens PCB Agent and required parsed before/after evidence in its review pin prompt. Existing Forge keys stay registered.
+- [x] Verified 26 Node tests, Vite production build, browser smoke under strict CSP, and Forge lint with no issues.
+- [ ] Verify the updated agent prompt and board-specific Jira links after the next deployment.
+
+## Compact board workspace and comments
+
+- [x] Consolidated board identity, provenance, revisions, Rovo and import into one toolbar. Verified both views fit a 1000 × 560 browser viewport without page scrolling.
+- [x] Added part search, component centering and spotlight, team impact filters, comment attribution and direct Jira task actions in the issue panel and Hub.
+- [x] Production build, 26 Node tests and the local browser workflow passed, including a task created from a Hub search result.
+- [ ] Verify the updated layout and clipboard behavior inside the installed Jira iframe after deployment.

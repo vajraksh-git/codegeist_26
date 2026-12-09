@@ -1,0 +1,21 @@
+{
+  "name": "gerberlens",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "workspaces": [
+    "static/frontend"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build": "npm run build --workspace gerberlens-ui"
+  },
+  "dependencies": {
+    "@forge/api": "8.6.0",
+    "@forge/resolver": "2.0.2",
+    "@forge/kvs": "2.1.4",
+    "fflate": "^0.8.2",
+    "gerber-parser": "^4.2.7",
+    "gerber-plotter": "^4.2.8"
+  }
+}

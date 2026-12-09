@@ -1,0 +1,250 @@
+import { readFile } from 'node:fs/promises';
+import { registerHooks, createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const Resolver = require('@forge/resolver').default;
+const rows = new Map(),
+  calls = [],
+  files = new Map(),
+  tasks = [];
+export const libraryFiles = new Map();
+let canReadLibrary = true;
+export async function seedLibrary() {
+  for (const [id, name] of [
+    ['att11', 'PowerCtrl_RevA.kicad_pcb'],
+    ['att12', 'PowerCtrl_RevB.kicad_pcb'],
+    ['att13', 'PowerCtrl_Profile.gko'],
+  ]) {
+    const bytes = await readFile(new URL('../samples/' + name, import.meta.url));
+    libraryFiles.set(id, {
+      id,
+      title: name,
+      pageId: '71',
+      fileSize: bytes.length,
+      version: { number: 2 },
+      bytes,
+    });
+  }
+}
+let allow = true,
+  loseReply = false,
+  rejectSub = false,
+  subAvailable = true;
+const issue = {
+  id: '1001',
+  key: 'HW-1',
+  fields: { project: { id: '100', key: 'HW' }, issuetype: { subtask: false }, attachment: [] },
+};
+const visibleBug = {
+  id: '1002',
+  key: 'HW-2',
+  fields: {
+    summary: 'U1 needs a pinout check',
+    issuetype: { name: 'Bug' },
+    status: { name: 'Open', statusCategory: { key: 'new' } },
+  },
+};
+const unrelatedBug = {
+  ...visibleBug,
+  id: '1004',
+  key: 'HW-4',
+  fields: { ...visibleBug.fields, summary: 'U1 issue on HW-10' },
+};
+const secretBug = { ...visibleBug, id: '1003', key: 'HW-3' };
+const reply = (v, status = 200) => Response.json(v, { status });
+const kvs = {
+  async get(k) {
+    return structuredClone(rows.get(k));
+  },
+  async set(k, v, opt) {
+    if (Buffer.byteLength(JSON.stringify(v)) > 240 * 1024) throw Error('KVS value limit');
+    if (opt?.keyPolicy === 'FAIL_IF_EXISTS' && rows.has(k)) throw Error('exists');
+    rows.set(k, structuredClone(v));
+  },
+  async delete(k) {
+    rows.delete(k);
+  },
+  query() {
+    let prefix;
+    return {
+      where(_, p) {
+        prefix = p;
+        return this;
+      },
+      limit() {
+        return this;
+      },
+      async getMany() {
+        return {
+          results: [...rows].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+        };
+      },
+    };
+  },
+  transact() {
+    const entries = [];
+    return {
+      set(k, v) {
+        entries.push([k, v]);
+        return this;
+      },
+      async execute() {
+        entries.forEach(([k, v]) => rows.set(k, v));
+      },
+    };
+  },
+};
+function client(actor) {
+  return {
+    async requestConfluence(path) {
+      calls.push([actor, path]);
+      if (!canReadLibrary && actor !== 'app') return reply({}, 403);
+      const url = new URL(path, 'https://jira.invalid');
+      if (url.pathname === '/wiki/api/v2/pages/71') return reply({ id: '71', title: 'Power release' });
+      if (url.pathname === '/wiki/rest/api/search')
+        return reply({
+          results: url.searchParams.get('cql').includes('Power')
+            ? [{ content: { type: 'page', title: 'Power release', id: '71' } }]
+            : [],
+        });
+      if (url.pathname === '/wiki/api/v2/pages/71/attachments') {
+        const all = [...libraryFiles.values()].map(({ bytes, ...meta }) => meta);
+        return url.searchParams.has('cursor')
+          ? reply({ results: all.slice(1) })
+          : reply({ results: all.slice(0, 1), _links: { next: '?cursor=next' } });
+      }
+      const id = url.pathname.match(
+        /^\/wiki\/rest\/api\/content\/71\/child\/attachment\/(att\d+)\/download$/,
+      )?.[1];
+      const item = libraryFiles.get(id);
+      return item && url.searchParams.get('version') === '2' ? new Response(item.bytes) : reply({}, 404);
+    },
+    async requestJira(path, opts = {}) {
+      calls.push([actor, path]);
+      const url = new URL(path, 'https://jira.invalid'),
+        endpoint = url.pathname.slice('/rest/api/3/'.length);
+      if (endpoint === 'issue/HW-1/remotelink')
+        return reply([
+          { object: { url: 'https://jira.invalid/wiki/spaces/HW/pages/71/Power' } },
+          { object: { url: 'https://other.invalid/wiki/spaces/HW/pages/72/Other' } },
+        ]);
+      if (endpoint === 'issue/HW-1') return allow ? reply(issue) : reply({}, 404);
+      if (endpoint === 'mypermissions')
+        return reply({
+          permissions: Object.fromEntries(
+            url.searchParams
+              .get('permissions')
+              .split(',')
+              .map((p) => [p, { havePermission: allow }]),
+          ),
+        });
+      if (endpoint === 'issue/HW-1/attachments') {
+        const form = await new Response(opts.body, { headers: opts.headers }).formData(),
+          added = [];
+        for (const f of form.getAll('file')) {
+          const id = String(100 + files.size),
+            bytes = Buffer.from(await f.arrayBuffer());
+          files.set(id, bytes);
+          added.push({ id, filename: f.name, size: bytes.length });
+        }
+        issue.fields.attachment.push(...added);
+        return reply(added);
+      }
+      if (endpoint.startsWith('attachment/content/'))
+        return new Response(files.get(endpoint.split('/').at(-1)));
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      if (endpoint === 'search/jql') {
+        if (body.jql.startsWith('id in'))
+          return reply({ issues: [issue, visibleBug].map(({ id }) => ({ id })) });
+        if (body.jql.startsWith('parent')) {
+          if (body.properties) return reply({ issues: tasks });
+          const linked = body.jql.startsWith('parent = HW-1 OR') ? [visibleBug] : [];
+          if (linked.length && actor === 'app') linked.push(secretBug);
+          return reply({ issues: linked });
+        }
+        if (!body.nextPageToken) return reply({ issues: [issue], nextPageToken: 'second-page' });
+        return reply({
+          issues: actor === 'app' ? [visibleBug, secretBug, unrelatedBug] : [visibleBug, unrelatedBug],
+        });
+      }
+      if (endpoint.startsWith('issue/createmeta/'))
+        return reply({
+          total: subAvailable ? 2 : 1,
+          issueTypes: [
+            ...(subAvailable ? [{ id: '5', name: 'Review subtask', subtask: true }] : []),
+            { id: '7', name: 'Task', subtask: false },
+          ],
+        });
+      if (endpoint === 'issueLinkType') return reply({ issueLinkTypes: [{ name: 'Relates' }] });
+      if (endpoint === 'issue') {
+        if (rejectSub && body.fields.parent) return reply({ errors: { parent: 'Parent not allowed' } }, 400);
+        const key = 'HW-' + (10 + tasks.length);
+        tasks.push({
+          key,
+          fields: body.fields,
+          update: body.update,
+          properties: Object.fromEntries(body.properties.map((p) => [p.key, p.value])),
+        });
+        if (loseReply) throw Error('Connection closed after Jira accepted the request');
+        return reply({ key }, 201);
+      }
+      throw Error('Unexpected endpoint ' + endpoint);
+    },
+  };
+}
+globalThis.fixture = {
+  kvs,
+  Resolver,
+  api: { asUser: (id) => client(id ? 'actor:' + id : 'user'), asApp: () => client('app') },
+};
+const modules = {
+  '@forge/kvs': 'export const kvs=globalThis.fixture.kvs; export const WhereConditions={beginsWith:x=>x};',
+  '@forge/resolver': 'export default globalThis.fixture.Resolver;',
+  '@forge/api':
+    'export default globalThis.fixture.api; export const route=(s,...v)=>s.reduce((out,part,i)=>out+part+(i<v.length?encodeURIComponent(v[i]):""),"");',
+};
+registerHooks({
+  resolve(spec, context, next) {
+    if (Object.hasOwn(modules, spec))
+      return { url: 'data:text/javascript,' + encodeURIComponent(modules[spec]), shortCircuit: true };
+    const result = next(spec, context);
+    if (result.url.startsWith(new URL('../src/', import.meta.url).href) && result.url.endsWith('.js'))
+      return { ...result, format: 'module' };
+    return result;
+  },
+});
+const api = await import('../src/index.js');
+const ctx = { principal: { accountId: 'actor-id' } };
+const panel = (functionKey, payload = {}, projectOnly = false) =>
+  api.handler(
+    {
+      call: { functionKey, payload },
+      context: {
+        siteUrl: 'https://jira.invalid',
+        extension: { project: issue.fields.project, ...(projectOnly ? {} : { issue: { key: issue.key } }) },
+      },
+    },
+    ctx,
+  );
+
+export { api, ctx, issue, files, tasks, calls, panel };
+export function configure(options) {
+  canReadLibrary = options.canReadLibrary ?? canReadLibrary;
+  allow = options.allow ?? allow;
+  loseReply = options.loseReply ?? loseReply;
+  subAvailable = options.subAvailable ?? subAvailable;
+  rejectSub = options.rejectSub ?? rejectSub;
+}
+export function reset() {
+  libraryFiles.clear();
+  canReadLibrary = true;
+  rows.clear();
+  calls.length = 0;
+  files.clear();
+  tasks.length = 0;
+  issue.fields.attachment = [];
+  allow = true;
+  loseReply = false;
+  rejectSub = false;
+  subAvailable = true;
+}
