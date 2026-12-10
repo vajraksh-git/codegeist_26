@@ -111,3 +111,13 @@ Paths below are relative to the Forge app except for the workspace tracker.
 - [x] Added part search, component centering and spotlight, team impact filters, comment attribution and direct Jira task actions in the issue panel and Hub.
 - [x] Production build, 26 Node tests and the local browser workflow passed, including a task created from a Hub search result.
 - [ ] Verify the updated layout and clipboard behavior inside the installed Jira iframe after deployment.
+
+## 2026-12-10 · V2 release assurance
+
+- [x] Checkpointed the pre-V2 application and existing tracker in Git at 0da0fb9.
+- [x] Added hashed revision registration, structured Jira and Confluence contracts, deterministic impact findings, evidence applicability and a policy-based human approval gate.
+- [x] Added the Release Command Center, component investigation links, ECO Coordinator, release-context read and reviewed MCP evidence submission.
+- [x] Added an isolated robotics scenario, firmware config checker, guided setup and implementation documentation.
+- [x] 33 Node tests passed, including mocked Jira/Confluence workflows. Vite build and production browser smoke passed. Upgraded development installation with the two requested Graph scopes.
+- [ ] Live test the V2 Jira, Confluence, Graph, Rovo and IDE workflow using a dedicated demo project. Confirm access denial with a second account.
+- [ ] Expand historical revision navigation, review-role policy, cross-revision comment filtering, impact resolution history and automatic discovery of prior validation work on child issues.

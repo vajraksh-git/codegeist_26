@@ -1,5 +1,5 @@
 import { gzipSync } from 'node:zlib';
-import { listSources, pageHardware, selectionIds, sourcesVisible } from './confluence.js';
+import { listSources, specContracts, pageHardware, selectionIds, sourcesVisible } from './confluence.js';
 import { stageChunk, finishUpload } from './uploads.js';
 import Resolver from '@forge/resolver';
 import { route } from '@forge/api';
@@ -29,6 +29,8 @@ import {
   taskKey,
   withTaskReservation,
 } from './storage.js';
+
+import { assess, requirement, releasePolicy, hash } from './assurance.mjs';
 
 const resolver = new Resolver();
 const active = (boards) => boards.b || boards.a || boards.art;
@@ -90,6 +92,7 @@ async function newPin(issue, guard, input, boards, origin = 'jira') {
     throw Error('Choose info, warning or blocker severity.');
   return addPin(issue.id, {
     origin,
+    revisionId: (await kvs.get('review:' + issue.id))?.ids?.[input.revision || (boards.b ? 'b' : 'a')] || null,
     componentRef: c.ref,
     x: c.x,
     y: c.y,
@@ -226,6 +229,63 @@ function define(name, handle) {
     }
   });
 }
+async function releaseReport(issue, guard) {
+  const stored = await review(issue, false, guard);
+  if (!stored?.ids) throw Error('Import the board selection to register revision hashes before assessing release.');
+  const boards = stored.boards || (await current(issue, guard)).boards;
+  const linked = await boardIssues(guard, guard, issue, [boards.a?.name, boards.b?.name].filter(Boolean));
+  const contracts = [];
+  const specs = new Map();
+  for (const work of linked) {
+    const ref = releasePolicy(work);
+    if (ref?.schema !== 'gerberlens.spec-link.v1' || ref.board !== issue.key) {
+      const contract = requirement(work,issue.key);
+      if (contract) contracts.push(contract);
+      continue;
+    }
+    if (!specs.has(ref.pageId)) specs.set(ref.pageId,await specContracts(guard,String(ref.pageId)));
+    const spec = specs.get(ref.pageId);
+    const matches = spec.blocks.filter(block=>block.board === issue.key && block.ref === ref.ref && block.type === ref.type);
+    if (matches.length !== 1) throw Error('The specification for ' + work.key + ' must identify one contract.');
+    const contract = requirement({...work,fields:{...work.fields,description:JSON.stringify(matches[0])}},issue.key);
+    if (!contract) throw Error('Invalid specification contract for ' + work.key);
+    contract.document = {id:spec.pageId,title:spec.title,version:spec.version};
+    contract.version = hash(JSON.stringify([contract.version,spec.pageId,spec.version]));
+    contracts.push(contract);
+  }
+  const evidence = await records('verification:' + issue.id + ':');
+  const result = assess({boardKey:issue.key,boards,ids:stored.ids,contracts,evidence,policy:releasePolicy(issue)});
+  const submissions = await records('submission:' + issue.id + ':');
+  if (specs.size) result.contextSource = "Caller-visible Jira REST and Confluence REST";
+  result.submissions = submissions.filter(e=>e.revision === result.current &&
+    contracts.some(c=>c.id === e.contract && c.version === e.version));
+  return result;
+}
+define('release-context', releaseReport);
+define('reviewer-teams', async (issue, client, input, context) => {
+  if (!context.accountId) throw Error('A signed-in reviewer is required.');
+  const response = await client.requestTeamworkGraph(
+    'query GerberLensReviewerTeams($id: ID!) { atlassianUserInTeams(userId:$id, first:25) { edges { node { __typename } } pageInfo { hasNextPage } } }',
+    {id:'ari:cloud:identity::user/' + context.accountId});
+  if (!response.ok) throw Error('Teamwork Graph unavailable (' + response.status + ').');
+  const body = await response.json();
+  const teams = body.data?.atlassianUserInTeams;
+  if (body.errors?.length || !teams) throw Error('Teamwork Graph could not resolve reviewer teams.');
+  return {source:'Teamwork Graph',count:teams.edges.length,more:teams.pageInfo.hasNextPage};
+});
+define('verify-interface', async (issue, client, input, context) => {
+  await requirePermission(client, issue.key, ['EDIT_ISSUES']);
+  if (!context.accountId || input.confirmed !== true) throw Error('A signed-in reviewer must confirm the evidence.');
+  const report = await releaseReport(issue, client);
+  const finding = report.findings.find(f => f.contract.id === input.contract && f.contract.version === input.version);
+  if (!finding || ![report.current,report.baseline].filter(Boolean).includes(input.revision)) throw Error('Reload the current requirement and revision.');
+  const reference = text(input.reference,'an evidence reference',500);
+  const row = {contract:input.contract,version:input.version,revision:input.revision,reference,
+    reviewer:context.accountId,verifiedAt:new Date().toISOString(),outcome:'passed'};
+  const key = 'verification:' + issue.id + ':' + hash(JSON.stringify([row.revision,row.version,row.contract,row.reference,row.reviewer]));
+  if (!(await kvs.get(key))) await kvs.set(key,row,{keyPolicy:'FAIL_IF_EXISTS'});
+  return releaseReport(issue,client);
+});
 define('hub');
 define('stage-chunk', stageChunk);
 define('finish-upload', finishUpload);
@@ -368,6 +428,22 @@ async function action(name, input, context) {
     issue.fields.attachment = visible.fields.attachment;
     if (input.projectKey && issue.fields.project.key.toUpperCase() !== String(input.projectKey).toUpperCase())
       throw Error('The board review belongs to a different project.');
+    if (name === 'release') return await releaseReport(visible, guard);
+    if (name === 'submit') {
+      await requirePermission(guard, issue.key, ['EDIT_ISSUES']);
+      if (input.confirmed !== true) throw Error('Confirm submission with the engineer first.');
+      const report = await releaseReport(visible,guard);
+      const finding = report.findings.find(f=>f.contract.id === input.contract && f.contract.version === input.contractVersion);
+      if (!finding || input.revision !== report.current) throw Error('Refresh the contract and target revision.');
+      const reference = text(input.reference,'a verification artifact reference',500);
+      const observation = text(input.observation,'a test result and its limitations',1000);
+      const row = {revision:report.current,contract:finding.contract.id,version:finding.contract.version,
+        reference,observation,reviewer:context.principal?.accountId || context.accountId,status:'Pending human review'};
+      const key = 'submission:' + issue.id + ':' + hash(JSON.stringify(row));
+      try {await kvs.set(key,{...row,submittedAt:new Date().toISOString()},{keyPolicy:'FAIL_IF_EXISTS'});}
+      catch(error){if (!(await kvs.get(key))) throw error;}
+      return {schemaVersion:1,revision:report.current,status:row.status,state:report.state};
+    }
     const { boards, library = [] } = await current(
       issue,
       client,
@@ -457,3 +533,7 @@ export const diff = (input, context) => action('diff', input, context);
 export const health = (input, context) => action('health', input, context);
 export const pin = (input, context) => action('pin', input, context);
 export const task = (input, context) => action('task', input, context);
+
+export const release = (input, context) => action('release', input, context);
+
+export const submit = (input,context) => action('submit',input,context);

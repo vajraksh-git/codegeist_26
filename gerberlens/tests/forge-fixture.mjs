@@ -35,7 +35,7 @@ const issue = {
   key: 'HW-1',
   fields: { project: { id: '100', key: 'HW' }, issuetype: { subtask: false }, attachment: [] },
 };
-const visibleBug = {
+export const visibleBug = {
   id: '1002',
   key: 'HW-2',
   fields: {
@@ -100,6 +100,11 @@ function client(actor) {
       calls.push([actor, path]);
       if (!canReadLibrary && actor !== 'app') return reply({}, 403);
       const url = new URL(path, 'https://jira.invalid');
+      if (url.pathname === '/wiki/api/v2/pages/71' && url.searchParams.has('body-format')) {
+        const spec = {schema:'gerberlens.contract.v1',board:issue.key,ref:'J1',type:'placement',expected:[9,24],tolerance:0.5};
+        const doc = {type:'doc',content:[{type:'codeBlock',content:[{type:'text',text:JSON.stringify(spec)}]}]};
+        return reply({id:'71',title:'Robot enclosure',version:{number:2},body:{atlas_doc_format:{value:JSON.stringify(doc)}}});
+      }
       if (url.pathname === '/wiki/api/v2/pages/71') return reply({ id: '71', title: 'Power release' });
       if (url.pathname === '/wiki/rest/api/search')
         return reply({
@@ -220,6 +225,7 @@ const panel = (functionKey, payload = {}, projectOnly = false) =>
     {
       call: { functionKey, payload },
       context: {
+        accountId:'actor-id',
         siteUrl: 'https://jira.invalid',
         extension: { project: issue.fields.project, ...(projectOnly ? {} : { issue: { key: issue.key } }) },
       },

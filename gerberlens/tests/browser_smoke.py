@@ -180,6 +180,7 @@ try:
             "window.violations"
         )
         page.goto(url + "/?hub")
+        page.get_by_role("button", name="Inspect board changes").click()
         expect(page.locator(".board-title h1")).to_be_visible()
         page.set_viewport_size({"width":1000,"height":560})
         assert page.evaluate("document.documentElement.scrollHeight<=innerHeight")

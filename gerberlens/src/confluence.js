@@ -144,3 +144,21 @@ export async function readLibraryFile(client, file) {
     throw Error('Confluence returned an incomplete attachment. Refresh the release and try again.');
   return bytes;
 }
+
+// A Jira requirement explicitly identifies the spec page. Only a structured code block is a proposal.
+export async function specContracts(client, pageId) {
+  if (!pageIdPattern.test(pageId)) throw Error('Invalid specification page ID.');
+  const page = await confluenceJson(client, route`/wiki/api/v2/pages/${pageId}?body-format=atlas_doc_format`);
+  const document = JSON.parse(page.body?.atlas_doc_format?.value || '{}');
+  const blocks = [];
+  function collect(node) {
+    if (node.type === 'codeBlock') {
+      try {
+        const value = JSON.parse((node.content || []).map(item=>item.text || '').join(''));
+        if (value?.schema === 'gerberlens.contract.v1') blocks.push(value);
+      } catch { /* Other code samples have no bearing on engineering requirements. */ }
+    } else for (const child of node.content || []) collect(child);
+  }
+  collect(document);
+  return {blocks,pageId,title:page.title,version:page.version?.number};
+}

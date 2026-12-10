@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { invoke, router, view } from '@forge/bridge';
+import { invoke, router, view, rovo } from '@forge/bridge';
 import Board, { layerNames } from './Board';
 import { componentCategory } from './component-category.mjs';
 import ImportDrawer from './ImportDrawer';
@@ -334,7 +334,7 @@ function Inspector({
     </>
   );
 }
-function Review({ issueKey, readOnly = false, onHubRefresh }) {
+function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
   const [data, setData] = useState(null),
     [live, setLive] = useState(null),
     [mode, setMode] = useState('b'),
@@ -487,6 +487,15 @@ function Review({ issueKey, readOnly = false, onHubRefresh }) {
   const pins = live?.pins || data?.pins || [],
     diff = data?.diff || [];
   const [focus, setFocus] = useState(null);
+  const [investigation,setInvestigation] = useState(null);
+  useEffect(()=>{
+    if (!data?.boards) return;
+    let active=true;
+    call('release-context',{issueKey}).then(report=>{if(active)setInvestigation(report);})
+      .catch(()=>{if(active)setInvestigation(null);});
+    return ()=>{active=false;};
+  },[data,issueKey]);
+  useEffect(()=>{if(data?.boards && initialRef) pick(initialRef);},[data,initialRef]);
   const [toast, setToast] = useState(null);
   useEffect(() => {
     if (toast) {
@@ -505,9 +514,10 @@ function Review({ issueKey, readOnly = false, onHubRefresh }) {
         ? 'Summarize mechanical, procurement and firmware changes. '
         : 'Check linked Jira work. ') +
       'Flag the highest-risk component and cite the evidence.';
+    try { await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens ECO Coordinator',prompt}); return; } catch { /* Unsupported bridge surfaces use the clipboard fallback. */ }
     try {
       await navigator.clipboard.writeText(prompt);
-      setToast({ text: 'Copied — open Ask Rovo (top-right) → GerberLens PCB Agent and paste.' });
+      setToast({ text: 'Copied — open Ask Rovo (top-right) → GerberLens ECO Coordinator and paste.' });
     } catch {
       const input = document.createElement('textarea');
       input.value = prompt;
@@ -521,7 +531,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh }) {
       }
       setToast(
         copied
-          ? { text: 'Copied — open Ask Rovo (top-right) → GerberLens PCB Agent and paste.' }
+          ? { text: 'Copied — open Ask Rovo (top-right) → GerberLens ECO Coordinator and paste.' }
           : { text: prompt, manual: true },
       );
     }
@@ -746,6 +756,8 @@ function Review({ issueKey, readOnly = false, onHubRefresh }) {
               ))}
             </div>
             <div className="side-content">
+              {tab === 'inspect' && investigation?.findings.filter(f=>f.contract.ref===selected).map(f=>
+                <p key={f.contract.id}><strong>{f.status}</strong> <Ticket id={f.contract.id}/> {f.next}</p>)}
               {tab === 'inspect' ? (
                 <Inspector
                   board={board}
@@ -778,7 +790,38 @@ function Review({ issueKey, readOnly = false, onHubRefresh }) {
     </div>
   );
 }
+function ReleaseOverview({issueKey,onInspect}) {
+  const [teams,setTeams] = useState('');
+  const [report,setReport] = useState(null), [error,setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    call('release-context',{issueKey}).then(r => {if(active) setReport(r);})
+      .catch(e => {if(active) setError(e.message);});
+    return () => {active = false;};
+  },[issueKey]);
+  if (!report) return <p role="status">{error || 'Retrieving revision and requirement evidence...'}</p>;
+  return <section className="release-overview"><h2>{report.state}</h2><p>{report.reason}</p>
+    <p>Revision <code>{report.current.slice(0,12)}</code> &middot; {report.changes.length} changes &middot; {report.findings.filter(f=>f.stale).length} stale verifications</p>
+    {error && <p role="alert">{error}</p>}
+    {report.findings.map(f=><article key={f.contract.id}><strong>{f.status} &middot; {f.contract.ref}</strong>
+      <button onClick={()=>onInspect(f.contract.ref)}>Inspect {f.contract.ref}</button><p><Ticket id={f.contract.id}/> {f.contract.requirement} &middot; {f.contract.owner || 'Owner unspecified'}</p>
+      {f.contract.document && <button onClick={()=>router.open("/wiki/pages/viewpage.action?pageId="+f.contract.document.id)}>{f.contract.document.title} (v{f.contract.document.version})</button>}
+      <p>Observed {JSON.stringify(f.before)} &rarr; {JSON.stringify(f.after)} &middot; Expected {JSON.stringify(f.contract.expected)} {f.contract.tolerance != null && '+/- '+f.contract.tolerance+' mm'}</p>
+      <p>{f.next} {f.previous && 'Prior evidence: '+f.previous.reference} {f.currentRecord && 'Current evidence: '+f.currentRecord.reference}</p>
+      {report.submissions?.filter(s=>s.contract===f.contract.id).map(s=><p key={s.reference+s.submittedAt}>Pending human review: {s.observation} ({s.reference})</p>)}
+      <details><summary>Record verification evidence</summary><form onSubmit={async e=>{
+        e.preventDefault(); const data=new FormData(e.currentTarget);
+        try {setReport(await call('verify-interface',{issueKey,contract:f.contract.id,version:f.contract.version,
+          revision:data.get('revision'),reference:data.get('reference'),confirmed:true}));setError('');} catch(err){setError(err.message);}
+      }}><select name="revision" aria-label="Verified revision"><option value={report.current}>Current revision</option>
+      {report.baseline && <option value={report.baseline}>Baseline revision</option>}</select>
+      <input required name="reference" placeholder="Test report or evidence reference"/><button>Confirm verification passed</button></form></details>
+    </article>)}
+    {!report.findings.length && <p>No structured requirements found on visible linked Jira work.</p>}
+    <p>{report.uncovered.length} changes lack a matching contract. Context from {report.contextSource}.</p><button onClick={async()=>{try {const r=await call("reviewer-teams",{issueKey});setTeams(r.count+" visible memberships"+(r.more?" (more available)":""));} catch(e){setTeams(e.message);}}}>Check my Teamwork Graph memberships</button> <span role="status">{teams}</span></section>;
+}
 function Hub({ projectKey }) {
+  const [viewer,setViewer] = useState(false), [target,setTarget] = useState(null);
   const [data, setData] = useState(null),
     [selected, setSelected] = useState(''),
     [error, setError] = useState(''),
@@ -842,7 +885,8 @@ function Hub({ projectKey }) {
               </select>
             </label>
           </div>
-          <Review key={selected} issueKey={selected} readOnly onHubRefresh={refresh} />
+          <button onClick={()=>setViewer(!viewer)}>{viewer ? "Release overview" : "Inspect board changes"}</button>
+          {viewer ? <Review key={selected} initialRef={target} issueKey={selected} readOnly onHubRefresh={refresh} /> : <ReleaseOverview key={selected+tick} issueKey={selected} onInspect={ref=>{setTarget(ref);setViewer(true);}}/>}
         </>
       ) : (
         <p className="loading">

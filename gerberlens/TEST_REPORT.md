@@ -1,0 +1,19 @@
+# V2 test report
+
+## Node tests
+
+33 passed, zero failed or skipped. The suite includes pure parser, revision comparison, contract and policy tests and mocked Jira, Confluence and Forge integration tests. The release workflow exercises sample import, contract discovery, changed and unchanged interfaces, baseline verification, authenticated tool reads, idempotent pending evidence and denied access. A Confluence test checks version binding and revoked access. A malformed or unstructured instruction cannot define an engineering requirement.
+
+## Browser and build
+
+The production Vite build passed. The Playwright smoke check passed against the production assets with a local Forge bridge and mock Jira/Confluence. It exercises file upload, layered import, sample boards, PCB interactions, comments, task creation and the project viewer. The sample firmware check passed against the real Rev A source.
+
+## Forge and live integrations
+
+Forge lint reported zero warnings and errors. The new Graph scopes required a major version approval during the first development deployment. Forge accepted the deployment and upgraded the development installation on one-atlas-gztm.atlassian.net. This confirms packaging, installation and permission-change acceptance. Live Jira/Confluence requirement evaluation, Graph memberships, Rovo Chat and an external MCP client have not been independently exercised in this session. The workflow fixture uses real sample board bytes and simulated Atlassian responses.
+
+## Remaining acceptance work
+
+Exercise a subsequent hardware revision and duplicate import under live storage, restricted source access with two tenant users, and the IDE submit/review sequence on the development installation. Verify graph results with a signed-in user who belongs to a visible team. The app does not automatically infer approvals from a Done issue or reopen that issue.
+
+A third-revision integration test also verifies immutable duplicate import metadata and the B-to-C parent relationship. Ran the firmware check against Rev B twice: the original PA2 configuration failed and a temporary PA5 configuration passed.

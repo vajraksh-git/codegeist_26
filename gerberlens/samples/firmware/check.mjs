@@ -1,0 +1,11 @@
+import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { parseFile } from '../../src/pcb/import.mjs';
+const [boardPath,configPath]=process.argv.slice(2);
+if (!boardPath || !configPath) throw Error('Supply the target KiCad board and firmware interface JSON paths.');
+const board=await parseFile(boardPath,await readFile(boardPath));
+const config=JSON.parse(await readFile(configPath,'utf8'));
+const part=board.components.find(c=>c.ref===config.component);
+const nets=[...new Set((part?.pads || []).filter(p=>p.pin===config.pad).map(p=>p.net))];
+assert.deepEqual(nets,[config.net],'Configured net must match the parsed pad on the target board');
+console.log('Firmware interface configuration matches the PCB pad net. Physical operation requires separate verification.');

@@ -1,0 +1,6 @@
+[
+ {"schema":"gerberlens.contract.v1","board":"HW-1","ref":"J1","type":"placement","expected":[9,24],"tolerance":0.5,"owner":"Mechanical"},
+ {"schema":"gerberlens.contract.v1","board":"HW-1","ref":"H1","type":"mounting","expected":[5,5],"tolerance":0.1,"owner":"Mechanical"},
+ {"schema":"gerberlens.contract.v1","board":"HW-1","ref":"U1","type":"signal","pin":"14","expected":"PA2","owner":"Firmware"},
+ {"schema":"gerberlens.contract.v1","board":"HW-1","ref":"R14","type":"sourcing","owner":"Procurement"}
+]

@@ -22,7 +22,7 @@ function outline(board) {
   }
   return [...segments].sort();
 }
-export function diffBoards(a, b) {
+export function diffBoards(a, b, allInterfaces = false) {
   if (!a || !b || a.format !== 'kicad' || b.format !== 'kicad') return [];
   const map = (board) => new Map(board.components.map((c) => [c.ref, c]));
   const old = map(a),
@@ -54,7 +54,7 @@ export function diffBoards(a, b) {
     }
     for (const field of ['value', 'part', 'footprint'])
       if (x[field] !== y[field]) add('PROCUREMENT', ref, field, x[field], y[field]);
-    if (/^(U|IC)\d/i.test(ref)) {
+    if (allInterfaces || /^(U|IC)\d/i.test(ref)) {
       const u = pinMap(x),
         v = pinMap(y);
       for (const pin of [...new Set([...u.keys(), ...v.keys()])].sort((a, b) =>
@@ -64,7 +64,7 @@ export function diffBoards(a, b) {
           add('FIRMWARE', ref, 'Pin ' + pin, u.get(pin) ?? 'Absent', v.get(pin) ?? 'Absent');
       }
     }
-    if (/^(J|P|H|MH|CN)\d/i.test(ref) || /mountinghole|connector/i.test(y.footprint)) {
+    if (allInterfaces || /^(J|P|H|MH|CN)\d/i.test(ref) || /mountinghole|connector/i.test(y.footprint)) {
       const movement = round(Math.hypot(x.x - y.x, x.y - y.y));
       if (movement)
         add(

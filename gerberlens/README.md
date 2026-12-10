@@ -92,3 +92,7 @@ forge eligibility -e production
 ```
 
 After upgrading, import a restricted Confluence release as an authorized reviewer. Check the panel, Hub, Rovo and external MCP as both that reviewer and a Jira user without access to the page. The latter should receive an unavailable-source result. For release evidence and Marketplace preparation, see the [progress tracker](../progress.md) and [submission pack](SUBMISSION.md).
+
+## Release Command Center
+
+Import the current board selection to register content hashes, then open the project page. The assessment connects measured changes to linked Jira requirements and revision-specific reviewer evidence. Use **Inspect board changes** for the existing canvas. The ECO Coordinator and the MCP read tool return the same findings. See [the reproducible demo](DEMO.md), [architecture](ARCHITECTURE.md) and [test report](TEST_REPORT.md).
