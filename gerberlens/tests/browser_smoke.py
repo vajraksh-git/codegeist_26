@@ -127,6 +127,10 @@ try:
             page.get_by_label("Change category").select_option("All changes")
             page.evaluate("window.scrollTo(0,0)")
             page.screenshot(path=str(root/"evidence"/"clean-motorctrl.png"))
+            page.locator(".finding-row").filter(has_text="Pin 18").click()
+            expect(page.locator(".context-details")).to_contain_text("What to investigate")
+            page.locator(".context-details").scroll_into_view_if_needed()
+            page.screenshot(path=str(root/"evidence"/"clean-context.png"))
         assert not page.evaluate("window.violations"),page.evaluate("window.violations")
         assert not errors,errors
         print("Passed clean library, upload, comparison, camera stability, explicit Jira work, comments, Confluence, fabrication, responsive widths, CSP and zero local-control requests.")

@@ -38,11 +38,19 @@ function titleFor(c) {
   const type=category(c);
   if(type==='Added'||type==='Removed')return (componentCategory(c.ref)||'Component')+' '+type.toLowerCase();
   if(type==='Connection changed') return c.field+' · Connection changed';
-  return type==='Other changes'?c.field+' changed':type;
+  return type==='Position changed'?type+' · '+c.field.replace('Position · ',''):type==='Other changes'?c.field+' changed':type;
+}
+function investigationHint(changes) {
+  const kinds=new Set(changes.map(category));
+  if(kinds.has('Connection changed')) return 'Check whether the changed pad net is used by your work, schematic or interface specification.';
+  if(kinds.has('Position changed')) return 'Check the new location against any relevant clearance, fit or interface requirements.';
+  if(kinds.has('Value changed')) return 'Check the changed value against the relevant design or sourcing requirement.';
+  if(kinds.has('Added')||kinds.has('Removed')) return 'Check whether this component change affects existing requirements or work items.';
+  return 'Review the changed field against the relevant engineering specification.';
 }
 function LinkedWork({items}) {
   return items.length ? <ul className="work-list">{items.map((t,i)=><li key={(t.key||'hidden')+i}>
-    {t.key && <Ticket id={t.key}/>} <span>{t.summary || t.department?.replace('_IMPACT','') || 'Linked review'}</span> <small>{t.status}</small>
+    {t.key && <Ticket id={t.key}/>} <span>{t.summary || t.department?.replace('_IMPACT','') || 'Linked review'}</span> <small>{t.inferred?'Reference match · ':''}{t.status}</small>
   </li>)}</ul> : <p className="muted">No associated Jira work.</p>;
 }
 function Review({issueKey,startImport=false}) {
@@ -66,7 +74,7 @@ function Review({issueKey,startImport=false}) {
   const pins=(live?.pins||data?.pins||[]).filter(p=>p.revisionId && p.revisionId===data?.ids?.[revision]);
   const work=live?.reviewTasks||[];
   const related=live?.health?.linked||[];
-  const matchingWork=[...work.filter(w=>w.refs?.includes(selected)),...related.filter(w=>w.refs?.includes(selected)&&!work.some(t=>t.key===w.key))];
+  const matchingWork=[...work.filter(w=>w.refs?.includes(selected)),...related.filter(w=>w.refs?.includes(selected)&&!work.some(t=>t.key===w.key)).map(w=>({...w,inferred:true}))];
   function accept(result) {
     setData(result);setLive(null);setSelected('');setSelectedField('');setLocate(null);
     setMode(result.boards?.a&&result.boards?.b?'overlay':result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
@@ -105,6 +113,19 @@ function Review({issueKey,startImport=false}) {
     catch{try{await navigator.clipboard.writeText(prompt);setToast('Prompt copied. Open GerberLens ECO Coordinator in Rovo.');}catch{setError(prompt);}}
   }
   const chooseMode=m=>{setMode(m);setLocate(null);if(m!=='art')setFabricationRevision(m==='overlay'?'b':m);};
+  const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected})} disabled={!board?.components.some(c=>c.ref===selected)}>Locate</button></div>
+            {selectedChanges.filter(c=>!selectedField||c.field===selectedField).map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
+            {component&&<details><summary>Technical details</summary><p>{component.footprint} · {component.x}, {component.y} mm · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net||'Unconnected'}</p>)}</div></details>}
+            <h3>What to investigate</h3>
+            <p className="relevance">{selectedChanges.length ? investigationHint(selectedChanges) : 'Review the component in its board context if it relates to your work.'}</p>
+            <h3>Related Jira work</h3><LinkedWork items={matchingWork}/>
+            <button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>
+            {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button aria-pressed={workMode==='create'} onClick={()=>setWorkMode('create')}>Create issue</button></div>
+              {workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)} placeholder="PROJ-123"/></label><button className="primary" disabled={!!busy}>Link issue</button></form>}
+              {workMode==='create'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('task',{componentRef:selected,summary:'Review '+selected+' on '+issueKey,description:'Investigate '+selected+' on '+issueKey+'\n'+selectedChanges.map(c=>c.field+': '+c.before+' → '+c.after).join('\n')}))setWorkMode('')}}><p>Create a Jira follow-up with the exact comparison evidence above.</p><button className="primary" disabled={!!busy}>Create Jira issue</button></form>}</div>}
+            {component&&<details><summary>Comments</summary>{pins.filter(p=>p.componentRef===selected).map(p=><article className="comment" key={p.number}><p>{p.note}</p><small>{p.origin==='rovo'?'Rovo · ':''}{p.resolved?'Resolved':p.severity}</small>{p.task&&<Ticket id={p.task}/>} {!p.resolved&&<button disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number})}>Resolve</button>}</article>)}
+              <form onSubmit={async e=>{e.preventDefault();if(await mutate('pin',{componentRef:selected,revision:boards[revision]?.components.some(c=>c.ref===selected)?revision:'a',note,severity}))setNote('')}}><textarea aria-label="Comment text" value={note} onChange={e=>setNote(e.target.value)} placeholder="Add a review comment" maxLength={1500}/><select aria-label="Severity" value={severity} onChange={e=>setSeverity(e.target.value)}><option value="info">Info</option><option value="warning">Warning</option><option value="blocker">Blocker</option></select><button disabled={!note.trim()||!!busy}>Post comment</button></form></details>}
+          </section>) : null;
   return <main className="comparison">
     <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||'Hardware comparison'}</h1>
       {semantic&&<p>{boards.a&&boards.b?revisionLabel(boards.a.name)+' → '+revisionLabel(boards.b.name):revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}</div>
@@ -121,9 +142,10 @@ function Review({issueKey,startImport=false}) {
         <section className="change-list">
           <div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2></div>
           <div className="filters"><input aria-label="Search changes" placeholder="Search references, values or nets" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>
-          <div>{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&(!selectedField||selectedField===c.field)?'chosen':'')} onClick={()=>pick(c.ref,c.field)}>
-            <span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b></small></span></button>)}</div>
+          <div>{changes.map((c,i)=><React.Fragment key={c.ref+c.field+i}><button className={'finding-row '+(selected===c.ref&&(!selectedField||selectedField===c.field)?'chosen':'')} onClick={()=>pick(c.ref,c.field)}>
+            <span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>{selected===c.ref&&(selectedField===c.field||(!selectedField&&changes.findIndex(d=>d.ref===selected)===i))&&selectedDetails}</React.Fragment>)}</div>
           {!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':boards.a&&boards.b?'No supported changes detected.':'Import two KiCad revisions to compare.'}</p>}
+          {selected&&!changes.some(c=>c.ref===selected)&&selectedDetails}
         </section>
         <section className="viewer">
           <div className="section-head"><h2>Board comparison</h2><div className="view-strip" aria-label="Board views">{[['a','Rev A'],['b','Rev B'],['overlay','Changes']].filter(([m])=>m==='overlay'?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
@@ -133,17 +155,7 @@ function Review({issueKey,startImport=false}) {
               <div className="layerbar">{Object.entries(layerNames).filter(([k])=>k!=='health').map(([k,label])=><label key={k}><input type="checkbox" checked={layers[k]} onChange={e=>setLayers({...layers,[k]:e.target.checked})}/>{label}</label>)}</div>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details>
           </div>
-          {selected&&<section className="context-details"><div className="section-head"><h2>{selected} {component?.value}</h2><button onClick={()=>setLocate({ref:selected})} disabled={!board?.components.some(c=>c.ref===selected)}>Locate</button></div>
-            {selectedChanges.map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
-            {component&&<details><summary>Technical details</summary><p>{component.footprint} · {component.x}, {component.y} mm · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net||'Unconnected'}</p>)}</div></details>}
-            <h3>Relevant Jira work</h3><LinkedWork items={matchingWork}/>
-            <button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>
-            {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button aria-pressed={workMode==='create'} onClick={()=>setWorkMode('create')}>Create issue</button></div>
-              {workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)} placeholder="PROJ-123"/></label><button className="primary" disabled={!!busy}>Link issue</button></form>}
-              {workMode==='create'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('task',{componentRef:selected,summary:'Review '+selected+' on '+issueKey,description:'Investigate '+selected+' on '+issueKey+'\n'+selectedChanges.map(c=>c.field+': '+c.before+' → '+c.after).join('\n')}))setWorkMode('')}}><p>Create a Jira follow-up with the exact comparison evidence above.</p><button className="primary" disabled={!!busy}>Create Jira issue</button></form>}</div>}
-            {component&&<details><summary>Comments</summary>{pins.filter(p=>p.componentRef===selected).map(p=><article className="comment" key={p.number}><p>{p.note}</p><small>{p.origin==='rovo'?'Rovo · ':''}{p.resolved?'Resolved':p.severity}</small>{p.task&&<Ticket id={p.task}/>} {!p.resolved&&<button disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number})}>Resolve</button>}</article>)}
-              <form onSubmit={async e=>{e.preventDefault();if(await mutate('pin',{componentRef:selected,revision:boards[revision]?.components.some(c=>c.ref===selected)?revision:'a',note,severity}))setNote('')}}><textarea aria-label="Comment text" value={note} onChange={e=>setNote(e.target.value)} placeholder="Add a review comment" maxLength={1500}/><select aria-label="Severity" value={severity} onChange={e=>setSeverity(e.target.value)}><option value="info">Info</option><option value="warning">Warning</option><option value="blocker">Blocker</option></select><button disabled={!note.trim()||!!busy}>Post comment</button></form></details>}
-          </section>}
+
         </section>
       </div>
       <details className="secondary"><summary>Linked Jira work & comments ({new Set([...work,...related].map(t=>t.key).filter(Boolean)).size+pins.length})</summary><LinkedWork items={[...work,...related.filter(t=>!work.some(w=>w.key===t.key))]}/>{pins.map(p=><button key={p.number} onClick={()=>pick(p.componentRef)}>{p.componentRef} · {p.note}</button>)}</details>

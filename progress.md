@@ -146,3 +146,5 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 ## Clean product implementation
 - Branch gerberlens-clean-ui from pushed checkpoint e27263e. Replaced accumulated frontend/CSS with consistent comparison workspace, objective categories, explicit create/link Jira work, focus control and stable camera selection. Existing backend departmental tasks remain accessible. No new scopes; A/B registry retained.
 - 39 Node tests passed, local browser smoke passed both real fixture pairs, responsive light/dark, camera and zero control-induced calls. Build and lint passed. Actual live Rovo/MCP and Jira link behavior remain to be verified.
+
+- Development deployment 4.8.0 succeeded from 782e8f9 before the additional UI clarification. Actual live PD-7 MotorCtrl loaded eight changes and docked Rovo screenshot captured. No live mutations. Subsequent visual refinement prioritizes findings at narrow widths and selected evidence, investigation guidance and actual Jira work inline; Vite and local browser checks passed. Existing primary storage and action semantics preserved.
