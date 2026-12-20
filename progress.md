@@ -128,3 +128,11 @@ Paths below are relative to the Forge app except for the workspace tracker.
 
 ## Signed-in development verification · 4.4.0
 PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal had no imported review. Removed that implicit association and validated requested modal targets through direct Jira relationships. The page titled PowerCtrl Hardware Release lists MotorCtrl A/B files. Loaded the bundled PowerCtrl sample explicitly on PD-9. Measured a 121 px issue card and 601 px modal, confirmed J1 moved 2.5 mm, Rev B Gerber renders without the semantic sidebar, and Rev A correctly has no fabrication. The live Coordinator returned four matching changes and insufficient evidence. Its enclosure-risk wording remains stronger than the available verification. Browser captures are under gerberlens/evidence. External MCP and Graph remain unverified.
+
+## Focused hardware review redesign
+- Pushed pre-redesign checkpoint f726eb4 to origin/main; local screenshots, notes and environment files excluded.
+- Replaced command center UI with searchable hardware review list and change-first workspace. Added departmental task preview and revision-specific reservations, canonical broad diff, explicit suspicious-pair confirmation and contextual details.
+- Existing 35 tests plus grouped task/stale-comparison regression passed. Production build passed. Forge lint blocked in sandbox by authentication/network. Browser smoke rerun pending.
+- Remaining: external MCP and real Jira integration checks after authorized deployment; historical provenance and legacy tool write guarantees require further refinement.
+
+- Browser smoke passed, and actual local screenshots at desktop and 1000×560 were inspected. Improved heading contrast and viewer controls. Forge lint succeeded with the authenticated CLI. No deployment performed.

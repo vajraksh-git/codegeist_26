@@ -1,6 +1,3 @@
-# GerberLens release assurance
+# Hardware revision reviews
 
-Hardware, firmware, mechanical and procurement reviewers need to know whether completed work still applies after a board changes. Identify imported designs by source hash. Compare observed interfaces against explicit, sourced requirements. Keep evidence attached to the revision reviewed. Expose the same assessment to Jira, Rovo and IDE clients. A release assessment explains the next human decision; it never certifies hardware or changes Jira workflow status.
-## Inspection boundary
-
-A fabrication view shows the layers associated with the selected revision. The KiCad comparison and component-level Jira evidence are confined to the semantic workspace. A compact Jira issue card launches the full inspection experience in a modal.
+The primary workflow is selecting a Jira-backed hardware review, importing baseline and candidate PCB files, inspecting supported deterministic changes, and creating and tracking departmental Jira review tasks. The PCB is supporting evidence. Revision-specific group task identity binds the board UUID and both source hashes. The project page lists accessible reviews; the issue card opens the shared workspace. Existing release assurance records and tools are retained for compatibility.

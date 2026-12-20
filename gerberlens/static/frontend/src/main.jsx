@@ -29,53 +29,6 @@ function ComponentType({ reference }) {
   const category = componentCategory(reference);
   return category ? <span className="component-type">{category}</span> : null;
 }
-function Diff({ changes, comparable, onSelect, createTask, busy }) {
-  const [team, setTeam] = useState('All');
-
-  if (!comparable) return <p className="muted">Import two KiCad revisions to compare board changes.</p>;
-  if (!changes.length) return <p>No cross-team changes detected.</p>;
-  return (
-    <div>
-      <div className="team-filters">
-        {['All', 'Mechanical', 'Firmware', 'Procurement'].map((t) => (
-          <button key={t} aria-pressed={team === t} onClick={() => setTeam(t)}>
-            {t} ({changes.filter((d) => t === 'All' || d.type.startsWith(t.toUpperCase())).length})
-          </button>
-        ))}
-      </div>
-      {changes
-        .filter((d) => team === 'All' || d.type.startsWith(team.toUpperCase()))
-        .map((d, i) => (
-          <article className="change" key={i} onClick={() => onSelect(d.ref)}>
-            <div className="section-head">
-              <div className="component-label">
-                <button className="ref" onClick={() => onSelect(d.ref)}>
-                  {d.ref}
-                </button>
-                <ComponentType reference={d.ref} />
-              </div>
-              <span className={'badge ' + d.type.toLowerCase()}>{d.type.split('_')[0]}</span>
-            </div>
-            <p>{d.field}</p>
-            <button
-              disabled={busy}
-              onClick={(e) => {
-                e.stopPropagation();
-                createTask(d.ref, d.ref + ' · ' + d.field + ' · ' + d.before + ' → ' + d.after);
-              }}
-            >
-              Create task
-            </button>
-            <div className="delta">
-              <span>{d.before || 'Empty'}</span>
-              <b>→</b>
-              <strong>{d.after || 'Empty'}</strong>
-            </div>
-          </article>
-        ))}
-    </div>
-  );
-}
 function Links({ health, filterRef }) {
   if (!health) return <p className="muted">Reading Jira health…</p>;
   const tickets = health.linked.filter((i) => !filterRef || i.refs.includes(filterRef));
@@ -313,11 +266,7 @@ function Inspector({
             {p.task ? (
               <Ticket id={p.task} />
             ) : (
-              !readOnly && (
-                <button disabled={busy} onClick={() => mutate('task', { number: p.number })}>
-                  Create task
-                </button>
-              )
+              null
             )}
             {!readOnly && !p.resolved && (
               <button
@@ -337,10 +286,9 @@ function Inspector({
 function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImport = false }) {
   const [data, setData] = useState(null),
     [live, setLive] = useState(null),
-    [mode, setMode] = useState('b'),
+    [mode, setMode] = useState('overlay'),
     [layers, setLayers] = useState(toggles),
-    [selected, setSelected] = useState(''),
-    [tab, setTab] = useState('inspect');
+    [selected, setSelected] = useState('');
   const [importing, setImporting] = useState(startImport),
     [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
@@ -351,13 +299,13 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
     lock = useRef(false);
   const accept = useCallback((result) => {
     setData(result);
-    setTab(result.boards?.a && result.boards?.b ? 'diff' : 'inspect');
+    setSelected('');
     if (result.boards)
       setMode((m) =>
         result.boards[m] || (m === 'overlay' && result.boards.a && result.boards.b)
           ? m
           : result.boards.b
-            ? 'b'
+            ? (result.boards.a ? 'overlay' : 'b')
             : result.boards.a
               ? 'a'
               : 'art',
@@ -432,7 +380,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
       const result =
         name === 'upload'
           ? await uploadHardware(input, (name, args) => call(name, { ...args, issueKey }), setBusy)
-          : await call(name, { ...input, issueKey });
+          : await call(name, { ...input, issueKey, expectedComparison: data?.boardId ? {boardId:data.boardId,a:data.ids?.a || null,b:data.ids?.b || null}:undefined });
       if (['import', 'sample', 'upload', 'importFromConfluence', 'clear-review'].includes(name)) {
         panelRequest.current++;
         generation.current++;
@@ -452,7 +400,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
         setNotice(name === 'clear-review' ? 'Review cleared.' : 'Hardware loaded.');
       } else {
         setNotice(
-          name === 'task'
+          name === 'create-review-tasks' ? 'Review tasks created or linked.' : name === 'task'
             ? 'Created or linked ' + result.key
             : name === 'pin'
               ? 'Comment #' + result.number + ' added.'
@@ -491,14 +439,10 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
   const pins = mode === 'art' ? [] : (live?.pins || data?.pins || []).filter(p=>p.revisionId && p.revisionId === data?.ids?.[mode === 'overlay' ? 'b' : mode]),
     diff = mode === 'art' ? [] : data?.diff || [];
   const [focus, setFocus] = useState(null);
-  const [investigation,setInvestigation] = useState(null);
-  useEffect(()=>{
-    if (!data?.boards) return;
-    let active=true;
-    call('release-context',{issueKey}).then(report=>{if(active)setInvestigation(report);})
-      .catch(()=>{if(active)setInvestigation(null);});
-    return ()=>{active=false;};
-  },[data,issueKey]);
+  const [taskDialog,setTaskDialog] = useState(false);
+  const [departments,setDepartments] = useState([]);
+  const [team,setTeam] = useState('All');
+  const [detailsOpen,setDetailsOpen] = useState(false);
   useEffect(()=>{if(data?.boards && initialRef) pick(initialRef);},[data,initialRef]);
   const [toast, setToast] = useState(null);
   useEffect(() => {
@@ -517,7 +461,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
       (boards.a && boards.b
         ? 'Summarize mechanical, procurement and firmware changes. '
         : 'Check linked Jira work. ') +
-      'Flag the highest-risk component and cite the evidence.';
+      'Explain suggested review activities and cite exact evidence. Identify remaining Jira work.';
     try { await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens ECO Coordinator',prompt}); return; } catch { /* Unsupported bridge surfaces use the clipboard fallback. */ }
     try {
       await navigator.clipboard.writeText(prompt);
@@ -556,12 +500,11 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
     if (!board?.components.some((c) => c.ref === ref))
       setMode(boards.b?.components.some((c) => c.ref === ref) ? 'b' : 'a');
     setSelected(ref);
-    setTab('inspect');
+    setDetailsOpen(true);
   }
   const openImport = () => {
     setError('');
     setImporting(true);
-    setReload((n) => n + 1);
   };
   const refreshAll = () => {
     setError('');
@@ -573,7 +516,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
       <header className="board-toolbar">
         <img src="./icon.svg" alt="" />{' '}
         <div className="board-title">
-          {readOnly && <div className="eyebrow">{issueKey}</div>}
+          <div className="eyebrow">{issueKey}</div>
           <h1>{board?.name.replace(/\.(kicad_pcb|zip|gbr|g[bt][lo]|gko)$/i, '') || 'Board review'}</h1>
           {board && (
             <p>
@@ -596,7 +539,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
           ))}
         </div>
         {data?.boards && (
-          <div className="view-strip" aria-label="Board views">
+          <select className="view-strip" aria-label="Board views" value={mode} onChange={e=>{const k=e.target.value;setMode(k);setSelected("");setFocus(null);if(k!=="art")setFabricationSlot(k==="overlay"?"b":k);}}>
             {[
               ['a', 'Rev A'],
               ['b', 'Rev B'],
@@ -605,11 +548,9 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
             ]
               .filter(([k]) => (k === 'overlay' ? boards.a && boards.b : k === 'art' || boards[k]))
               .map(([k, label]) => (
-                <button aria-pressed={mode === k} key={k} onClick={() => {setMode(k);setSelected("");setFocus(null);if(k!=="art")setFabricationSlot(k==="overlay"?"b":k);}}>
-                  {label}
-                </button>
+                <option key={k} value={k}>{label}</option>
               ))}
-          </div>
+          </select>
         )}
         <button disabled={!board} onClick={askRovo}>
           Ask Rovo
@@ -670,7 +611,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
         <section className="stage empty-stage">
           <img src="./icon.svg" alt="" />
           <h2>No hardware loaded</h2>
-          <p>Open Import to choose KiCad revisions or fabrication layers.</p>
+          <p>Import baseline and candidate hardware to compare revisions.</p><button disabled={!!busy} className="primary" onClick={()=>mutate("sample")}>Use sample boards</button>
         </section>
       ) : (
         <div className={"review-grid"+(mode==="art"?" fabrication-view":"")}>
@@ -688,7 +629,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
             />}
             {board && (
               <>
-                <div className="layerbar">
+                <details className="layer-options"><summary>Layers</summary><div className="layerbar">
                   {Object.entries(layerNames)
                     .filter(([k]) =>
                       board.format === 'gerber'
@@ -705,7 +646,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
                         {label}
                       </label>
                     ))}
-                </div>
+                </div></details>
                 {mode === 'overlay' && (
                   <div className="legend diff-legend" aria-label="Diff legend">
                     {[
@@ -747,156 +688,69 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImp
               </>
             )}
           </section>
-          {mode !== "art" && <aside>
-            <div className="tabs">
-              {[
-                ['inspect', 'Inspector & Comments'],
-                ['diff', 'Rev A → B Diff'],
-                ['links', 'Linked Jira Issues'],
-              ].map(([k, label]) => (
-                <button key={k} aria-pressed={k === tab} onClick={() => setTab(k)}>
-                  {label}
-                </button>
-              ))}
-            </div>
+          {mode !== "art" && <aside className="change-work">
+            <div className="review-summary"><div><strong>{diff.length} changes detected</strong><small>{new Set(diff.map(c=>c.type)).size} suggested departments · {reviewStatus(live?.reviewTasks,diff.length,[...new Set(diff.map(c=>c.type))])}</small></div>
+              <button className="primary" disabled={!diff.length || !data.boardId || !!busy} onClick={()=>{setDepartments([...new Set(diff.map(c=>c.type))]);setTaskDialog(true)}}>Create review tasks</button></div>
+            {!data.boardId && <button onClick={async()=>{try{await call('register-revisions',{issueKey});refreshAll()}catch(e){setError(e.message)}}}>Register existing revisions</button>}
+            <p className="revision-names">{boards.a?.name || 'No baseline'} → {boards.b?.name || 'No candidate'}</p>
+            <div className="team-filters">{['All','Firmware','Mechanical','Procurement'].map(t=><button key={t} aria-pressed={team===t} onClick={()=>setTeam(t)}>{t}</button>)}</div>
             <div className="side-content">
-              {tab === 'inspect' && investigation?.findings.filter(f=>f.contract.ref===selected).map(f=>
-                <p key={f.contract.id}><strong>{f.status}</strong> <Ticket id={f.contract.id}/> {f.next}</p>)}
-              {tab === 'inspect' ? (
-                <Inspector
-                  board={board}
-                  selected={selected}
-                  onSelect={pick}
-                  health={health}
-                  diff={diff}
-                  pins={pins}
-                  mutate={mutate}
-                  busy={!!busy}
-                  readOnly={false}
-                  createTask={createTask}
-                  revision={mode === 'overlay' ? 'b' : mode}
-                />
-              ) : tab === 'diff' ? (
-                <Diff
-                  createTask={createTask}
-                  busy={!!busy}
-                  changes={diff}
-                  comparable={boards.a && boards.b}
-                  onSelect={pick}
-                />
-              ) : (
-                <Links health={board ? health : { linked: [] }} />
-              )}
+              {diff.filter(c=>team==='All'||c.type.startsWith(team.toUpperCase())).map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref?'chosen':'')} onClick={()=>pick(c.ref)}>
+                <strong><i className={'change-dot '+c.kind}/>{c.ref} · {componentCategory(c.ref) || 'Board'} · {c.field}</strong>
+                <small>{c.type.replace('_IMPACT','').toLowerCase()}</small><span>{c.before} → <b>{c.after}</b></span>
+                {live?.reviewTasks?.filter(t=>t.department===c.type).map(t=><small key={t.department}>{t.key || ''} {t.status}</small>)}
+              </button>)}
+              {!diff.length && <p>{boards.a && boards.b?'No supported changes detected.':'Import two KiCad revisions to compare changes.'}</p>}
+              <details open={detailsOpen} onToggle={e=>setDetailsOpen(e.currentTarget.open)}><summary>Component details & comments</summary>
+                <Inspector board={board} selected={selected} onSelect={pick} health={health} diff={diff} pins={pins} mutate={mutate} busy={!!busy} readOnly={false} createTask={createTask} revision={mode==='overlay'?'b':mode}/></details>
+              <section>{live?.reviewTasks?.map(t=><p key={t.department}>{t.key && <Ticket id={t.key}/>} {t.department.replace('_IMPACT','')} · {t.status}</p>)}</section><details><summary>Related Jira work</summary><Links health={health}/></details>
             </div>
           </aside>}
+          {taskDialog && <div className="task-preview" role="dialog" aria-label="Create review tasks"><h2>Create review tasks</h2><p>Choose suggested departments for this revision comparison.</p><p>{boards.a?.name} → {boards.b?.name}</p>
+            {[...new Set(diff.map(c=>c.type))].map(t=><label key={t}><input type="checkbox" checked={departments.includes(t)} onChange={e=>setDepartments(e.target.checked?[...departments,t]:departments.filter(x=>x!==t))}/>{t.replace('_IMPACT','')} · {diff.filter(c=>c.type===t).length} changes<ul>{diff.filter(c=>c.type===t).map(c=><li key={c.ref+c.field}>{c.ref} · {c.field} · {c.before} → {c.after}</li>)}</ul></label>)}
+            <button onClick={()=>setTaskDialog(false)}>Cancel</button><button className="primary" disabled={!departments.length || !!busy} onClick={async()=>{if(await mutate('create-review-tasks',{departments}))setTaskDialog(false)}}>Create {departments.length} tasks</button></div>}
         </div>
       )}
     </div>
   );
 }
-function ReleaseOverview({issueKey,onInspect,onImport}) {
-  const [teams,setTeams] = useState('');
-  const [report,setReport] = useState(null), [error,setError] = useState('');
-  useEffect(() => {
-    let active = true;
-    call('release-context',{issueKey}).then(r => {if(active) setReport(r);})
-      .catch(e => {if(active) setError(e.message);});
-    return () => {active = false;};
-  },[issueKey]);
-  if (!report) return <section className="release-overview"><h2>{error ? 'Set up release assessment' : 'Opening release assessment'}</h2><p role="status">{error || 'Retrieving revision and requirement evidence...'}</p>{error && <>{error.startsWith('Register') && <button className="primary" onClick={async()=>{try {setReport(await call('register-revisions',{issueKey}));setError('');}catch(e){setError(e.message);}}}>Register existing revisions</button>} <button onClick={onImport}>Import hardware</button></>}</section>;
-  return <section className="release-overview"><h2>{report.state}</h2><p>{report.reason}</p>
-    <div className="readiness-counts">{[['Confirmed conflicts', report.findings.filter(f=>f.status==='Confirmed conflict').length],['Stale verifications',report.findings.filter(f=>f.stale).length],['Missing evidence',report.findings.filter(f=>f.status==='Insufficient evidence').length],['Applicable reviews',report.findings.filter(f=>['Verified','Unaffected'].includes(f.status)).length]].map(([label,n])=><div key={label}><span>{label}</span><strong>{n}</strong></div>)}</div><p>Revision <code>{report.current.slice(0,12)}</code> &middot; {report.changes.length} changes &middot; {report.findings.filter(f=>f.stale).length} stale verifications</p>
-    {error && <p role="alert">{error}</p>}
-    {report.findings.map(f=><article key={f.contract.id}><strong>{f.status} &middot; {f.contract.ref}</strong>
-      <button onClick={()=>onInspect(f.contract.ref)}>Inspect {f.contract.ref}</button><p><Ticket id={f.contract.id}/> {f.contract.requirement} &middot; {f.contract.owner || 'Owner unspecified'}</p>
-      {f.contract.document && <button onClick={()=>router.open("/wiki/pages/viewpage.action?pageId="+f.contract.document.id)}>{f.contract.document.title} (v{f.contract.document.version})</button>}
-      <p>Observed {JSON.stringify(f.before)} &rarr; {JSON.stringify(f.after)} &middot; Expected {JSON.stringify(f.contract.expected)} {f.contract.tolerance != null && '+/- '+f.contract.tolerance+' mm'}</p>
-      <p>{f.next} {f.previous && 'Prior evidence: '+f.previous.reference} {f.currentRecord && 'Current evidence: '+f.currentRecord.reference}</p>
-      {report.submissions?.filter(s=>s.contract===f.contract.id).map(s=><p key={s.reference+s.submittedAt}>Pending human review: {s.observation} ({s.reference})</p>)}
-      <details><summary>Record verification evidence</summary><form onSubmit={async e=>{
-        e.preventDefault(); const data=new FormData(e.currentTarget);
-        try {setReport(await call('verify-interface',{issueKey,contract:f.contract.id,version:f.contract.version,
-          revision:data.get('revision'),reference:data.get('reference'),confirmed:true}));setError('');} catch(err){setError(err.message);}
-      }}><select name="revision" aria-label="Verified revision"><option value={report.current}>Current revision</option>
-      {report.baseline && <option value={report.baseline}>Baseline revision</option>}</select>
-      <input required name="reference" placeholder="Test report or evidence reference"/><button>Confirm verification passed</button></form></details>
-    </article>)}
-    {!report.findings.length && <p>No structured requirements found on visible linked Jira work.</p>}
-    <p>{report.uncovered.length} changes lack a matching contract. Context from {report.contextSource}.</p><button onClick={async()=>{try {const r=await call("reviewer-teams",{issueKey});setTeams(r.count+" visible memberships"+(r.more?" (more available)":""));} catch(e){setTeams(e.message);}}}>Check my Teamwork Graph memberships</button> <span role="status">{teams}</span></section>;
+function reviewStatus(tasks, flags, required) {
+  if (flags === 0) return 'No supported changes detected';
+  if (!tasks?.length) return 'Not reviewed';
+  return tasks.every(t=>t.done) && (!required || required.every(t=>tasks.some(w=>w.department===t))) ? 'Review tasks complete' : 'Review tasks open';
 }
-function Hub({ projectKey }) {
-  const [viewer,setViewer] = useState(false), [target,setTarget] = useState(null);
-  const [data, setData] = useState(null),
-    [selected, setSelected] = useState(''),
-    [error, setError] = useState(''),
-    [tick, setTick] = useState(0);
-  const refresh = () => setTick((n) => n + 1);
-  useEffect(() => {
-    let alive = true;
-    const update = () =>
-      call('hub')
-        .then((r) => {
-          if (alive) {
-            setData(r);
-            setError('');
-            setSelected((k) => (r.boards.some((b) => b.issueKey === k) ? k : r.boards[0]?.issueKey || ''));
-          }
-        })
-        .catch((e) => {
-          if (alive) setError(e.message);
-        });
-    update();
-    const timer = setInterval(() => {
-      if (document.visibilityState !== 'hidden') update();
-    }, 30000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [tick]);
-  const [importNow,setImportNow] = useState(false);
-  const sum = (k) => data?.boards.reduce((s, b) => s + b[k], 0) ?? '…';
-  return (
-    <main className="hub-workspace">
-      {error && (
-        <div className="notice error" role="alert">
-          {error}
-        </div>
-      )}
-      {data?.boards.length > 0 ? (
-        <>
-          <div className="hub-switch">
-            <label>
-              Review board{' '}
-              <select value={selected} onChange={(e) => {setSelected(e.target.value);setTarget(null);setViewer(false);setImportNow(false)}}>
-                {data.boards.map((b) => (
-                  <option key={b.issueKey} value={b.issueKey}>
-                    {b.issueKey} · {b.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <nav className="command-nav"><button aria-pressed={!viewer} onClick={()=>setViewer(false)}>Overview</button><button aria-pressed={viewer} onClick={()=>{setImportNow(false);setViewer(true)}}>Board workspace</button></nav>
-          {viewer ? <Review key={selected} initialRef={target} startImport={importNow} issueKey={selected} readOnly onHubRefresh={refresh} /> : <ReleaseOverview key={selected+tick} issueKey={selected} onImport={()=>{setImportNow(true);setViewer(true)}} onInspect={ref=>{setTarget(ref);setViewer(true);}}/>}
-        </>
-      ) : (
-        <p className="loading">
-          {data
-            ? 'Open a Jira issue and import hardware in GerberLens PCB Review to add a board to this project.'
-            : 'Reading project boards…'}
-        </p>
-      )}
-    </main>
-  );
+function Hub() {
+  const [data,setData]=useState(null),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),
+    [adding,setAdding]=useState(false),[issue,setIssue]=useState(''),[error,setError]=useState('');
+  const refresh=()=>call('hub').then(setData).catch(e=>setError(e.message));
+  useEffect(()=>{refresh();},[]);
+  if(selected) return <main className="hardware-page"><button className="back-link" onClick={()=>{setSelected('');refresh();}}>← Hardware Reviews</button>
+    <Review key={selected} issueKey={selected} startImport={adding} onHubRefresh={refresh}/></main>;
+  return <main className="hardware-list">
+    <header><h1>Hardware Reviews</h1><button className="primary" onClick={()=>setAdding(v=>!v)}>+ New review</button></header>
+    {error && <p role="alert">{error} <button onClick={refresh}>Retry</button></p>}
+    {adding && <form onSubmit={e=>{e.preventDefault();setSelected(issue);}}>
+      <label>Choose the Jira issue that will own the review<select required value={issue} onChange={e=>setIssue(e.target.value)}>
+      <option value="">Select an issue</option>{data?.issues.map(i=><option key={i.key} value={i.key}>{i.key} · {i.summary}</option>)}</select></label>
+      <button className="primary" disabled={!issue}>Continue to import</button></form>}
+    <input aria-label="Search hardware reviews" placeholder="Search boards or Jira issues" value={query} onChange={e=>setQuery(e.target.value)}/>
+    {!data ? <p>Reading project reviews…</p> : data.boards.length===0 ? <p>Select New review and choose a Jira issue to import hardware or use sample boards.</p> :
+      data.boards.filter(b=>(b.name+' '+b.issueKey).toLowerCase().includes(query.toLowerCase())).map(b=>
+      <button className="review-row" key={b.issueKey} onClick={()=>{setAdding(false);setSelected(b.issueKey);}}>
+        <img src="./icon.svg" alt=""/><span><strong>{b.name.replace(/\.kicad_pcb$/i,'')}</strong>
+        <small>{b.issueKey} · {b.filenames?.join(' → ') || 'Fabrication'} · {b.flags} changes</small>
+        <span className="review-status">{reviewStatus(b.reviewTasks,b.flags,b.departments)}</span></span><span aria-hidden="true">›</span>
+      </button>)}
+  </main>;
 }
 function IssueCard({issueKey}) {
   const [info,setInfo] = useState(null), [error,setError]=useState('');
   useEffect(()=>{let active=true;call('issue-card',{issueKey}).then(r=>{if(active)setInfo(r)}).catch(e=>{if(active)setError(e.message)});return ()=>{active=false};},[issueKey]);
   const open=async(importing)=>{try{await new Modal({resource:'main',size:'xlarge',context:{workspace:true,importing,boardKey:info?.boardKey || issueKey},onClose:()=>call('issue-card',{issueKey}).then(setInfo).catch(e=>setError(e.message))}).open()}catch(e){setError(e.message)}};
-  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open board workspace' : 'Import hardware'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}<small>GerberLens · V3.1</small></section>;
+  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open board workspace' : 'Import hardware'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}</section>;
 }
 function App() {
+  useEffect(()=>{view.theme?.enable().catch(()=>{});},[]);
   const [ctx, setCtx] = useState(null),
     [error, setError] = useState('');
   useEffect(() => {

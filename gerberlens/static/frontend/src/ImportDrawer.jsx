@@ -19,6 +19,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
   const artwork = files.filter((f) => !PCB_FILE.test(f.name));
   const [slots, setSlots] = useState({ a: active.a || '', b: active.b || '' });
   const [artworkSlot,setArtworkSlot] = useState('');
+  const [confirmPair,setConfirmPair] = useState(false);
   const oldIds = new Set(inScope.map((id) => currentFile(id)?.attachmentId || id));
   const [selected, setSelected] = useState(
     artwork.filter((f) => oldIds.has(f.attachmentId || f.id)).map((f) => f.id),
@@ -34,8 +35,8 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
   const all = artwork.length > 0 && artwork.every((f) => selected.includes(f.id));
   const apply = () => {
     if (kind === 'Jira')
-      return onApply('import', { expectedSelection: active, artworkSlot, ...slots, art: [...elsewhere, ...selected] });
-    const input = { pageId, artworkSlot, expectedSelection: active, gerberAttachmentIds: selected };
+      return onApply('import', { expectedSelection: active, artworkSlot, confirmPair, ...slots, art: [...elsewhere, ...selected] });
+    const input = { pageId, artworkSlot, confirmPair, expectedSelection: active, gerberAttachmentIds: selected };
     for (const [slot, key] of [
       ['a', 'revAAttachmentId'],
       ['b', 'revBAttachmentId'],
@@ -106,6 +107,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
           <option value="">Keep existing association</option>
           {['a','b'].filter(slot=>slots[slot]).map(slot=><option key={slot} value={slot}>Rev {slot.toUpperCase()} · {currentFile(slots[slot])?.name || slots[slot]}</option>)}
         </select></label>}
+      {slots.a && slots.b && <label><input type="checkbox" checked={confirmPair} onChange={e=>setConfirmPair(e.target.checked)}/> I confirm these files are revisions of the same design</label>}
       <button
         className="primary"
         disabled={

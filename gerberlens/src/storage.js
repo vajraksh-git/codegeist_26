@@ -65,6 +65,7 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
     refs: [...new Set([...(boards.a?.components || []), ...(boards.b?.components || [])].map((c) => c.ref))],
     componentCount: active.components.length,
     flags: changes.length,
+    departments:[...new Set(changes.map(c=>c.type))],
   };
   const transaction = kvs.transact();
   for (const [key, row] of pendingRevisions) transaction.set(key,row);

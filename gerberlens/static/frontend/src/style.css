@@ -1108,3 +1108,43 @@ button.source-link:hover {
 .readiness-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}.readiness-counts div{border:1px solid var(--border);border-radius:6px;padding:12px}.readiness-counts strong{display:block;font-size:22px}
 .review-shell .fabrication-view{grid-template-columns:minmax(0,1fr)}.hub-workspace .review-shell{min-height:480px}.release-overview{overflow:visible}
 .hub-workspace:has(.review-shell){height:100dvh;min-height:460px;box-sizing:border-box}.hub-workspace .review-shell{min-height:320px}.hub-switch{margin:0}
+
+/* Hardware reviews share the same workspace in the project and issue modal. */
+.hardware-list,.hardware-page{padding:16px;max-width:1200px;margin:auto}
+.hardware-list header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.hardware-list h1{font-size:22px;margin:0}.hardware-list>input{width:100%;margin-bottom:12px}
+.hardware-list form{display:flex;gap:12px;align-items:end;margin:12px 0}
+.hardware-list form label{display:grid;gap:6px;flex:1}
+.review-row{display:flex;align-items:center;gap:14px;text-align:left;width:100%;padding:14px;margin-bottom:10px;background:var(--ds-surface,#fff);border:1px solid var(--ds-border,#d6dbe3)}
+.review-row img{width:36px;height:36px}.review-row>span:nth-child(2){flex:1;display:grid;gap:6px;min-width:0}.review-row small{overflow-wrap:anywhere}
+.review-status{font-size:12px;color:var(--ds-text-subtle,#44546f)}
+:root{color:var(--ds-text,#172b4d);background:var(--ds-surface,#f7f8fa);--border:var(--ds-border,#dfe1e6);--muted:var(--ds-text-subtle,#44546f);--mint:var(--ds-link,#0c66e4);color-scheme:light}
+button,select,input,textarea{color:var(--ds-text,#172b4d);background:var(--ds-surface,#fff);border-color:var(--border)}
+button:hover{background:var(--ds-background-neutral-hovered,#e9edf2)}
+button.primary{background:var(--ds-background-brand-bold,#0c66e4);color:var(--ds-text-inverse,#fff);border-color:transparent}
+.review-shell .review-grid{grid-template-columns:minmax(0,53fr) minmax(0,47fr);gap:12px;padding:8px}
+.review-grid .workbench{grid-column:2;grid-row:1}.review-grid .change-work{grid-column:1;grid-row:1;overflow:hidden;background:var(--ds-surface,#fff)}
+.review-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px}.review-summary small{display:block;margin-top:4px}
+.revision-names{font-size:11px;overflow-wrap:anywhere;margin:4px 10px}
+.finding-row{display:grid;text-align:left;width:100%;gap:5px;padding:10px;margin-bottom:7px}.finding-row small{text-transform:capitalize}.finding-row.chosen{border-color:#0c66e4}
+.change-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:#d97706}.change-dot.added{background:#16a34a}.change-dot.moved{background:#0284c7}.change-dot.removed{background:#dc2626}
+.task-preview{position:absolute;inset:16% 12%;z-index:10;padding:20px;background:var(--ds-surface,#fff);border:1px solid var(--border);box-shadow:0 8px 32px #0004;overflow:auto}
+.task-preview label{display:block;margin:12px 0}.task-preview button{margin-right:8px}.layer-options{padding:4px 8px}
+.review-shell .fabrication-view{grid-template-columns:1fr}.fabrication-view .workbench{grid-column:1}
+.hardware-page .review-shell{height:min(720px,calc(100dvh - 60px));min-height:420px}
+@media(max-width:660px){.review-shell .review-grid{display:flex;flex-direction:column;overflow:auto}.review-grid .workbench{min-height:290px;order:2}.review-grid .change-work{overflow:visible;order:1}.side-content{overflow:visible}.hardware-page .review-shell{height:auto;min-height:0}.hardware-list form{flex-wrap:wrap}}
+.board-toolbar,.review-grid aside,.import-drawer,.part-results,.pin,.change,.layer-row,.file-chip,.source-tabs button,.view-strip,.team-filters button{background:var(--ds-surface,#fff);color:var(--ds-text,#172b4d)}
+.board-toolbar .board-title p,.source-link,.muted,.component-type,.revision-names,.finding-row small,.layerbar,.legend,.parser-notes{color:var(--ds-text-subtle,#44546f)}
+.import-drawer input,.import-drawer select,.import-drawer textarea,.part-search{background:var(--ds-surface,#fff);color:var(--ds-text,#172b4d)}
+.team-filters button[aria-pressed=true]{background:var(--ds-background-selected,#e9f2ff);color:var(--ds-text-selected,#0c66e4);border-color:#0c66e4}
+.hardware-list header{background:transparent;padding:0;min-height:0;position:static;overflow:visible;gap:8px}
+.hardware-list>input{padding:10px 12px;border:1px solid var(--border);border-radius:5px;font:inherit}
+.hardware-page .back-link{margin-bottom:8px}
+.hardware-list .review-row strong{font-size:16px}
+.hardware-list .review-row small{font-size:12px}
+.workbench .legend,.workbench .layer-options,.workbench .parser-notes{background:var(--ds-surface,#fff);color:var(--ds-text,#172b4d)}
+.workbench .legend span,.workbench .legend strong,.layer-options summary{color:var(--ds-text,#172b4d)}
+.stage .navtools button{color:#e2e8f0;background:#26343e;border-color:#64748b}
+.stage .navtools button:hover{background:#374957}
+.finding-row{padding:8px;gap:3px;margin-bottom:6px}
+.hardware-page .review-shell{height:calc(100dvh - 72px);min-height:0}

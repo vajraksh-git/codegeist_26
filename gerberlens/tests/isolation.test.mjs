@@ -42,3 +42,14 @@ test('independent home issues with matching revision labels retain independent s
   assert.equal(reload.boardId,power.boardId);
   assert.deepEqual(reload.selection,power.selection);
 });
+test('departmental tasks are revision-scoped, repeatable and stale requests fail',async()=>{
+  reset();
+  const imported=(await panel('sample')).data;
+  const expectedComparison={boardId:imported.boardId,a:imported.ids.a,b:imported.ids.b};
+  const input={expectedComparison,departments:['MECHANICAL_IMPACT','FIRMWARE_IMPACT']};
+  const first=await panel('create-review-tasks',input);
+  assert.equal(first.data.length,2);
+  assert.deepEqual((await panel('create-review-tasks',input)).data,first.data);
+  const stale=await panel('create-review-tasks',{...input,expectedComparison:{...expectedComparison,b:'stale'}});
+  assert.match(stale.error,/comparison changed/);
+});

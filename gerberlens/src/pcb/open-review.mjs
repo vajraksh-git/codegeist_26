@@ -14,5 +14,5 @@ export async function openReview({ sourcePack, ...panel }) {
     for (const file of [source].flat()) parts.push(await parseFile(file.name, bytes(file.data)));
     boards[slot] = slot === 'art' ? combineArtwork(parts) : parts[0];
   }
-  return { ...panel, boards, diff: diffBoards(boards.a, boards.b) };
+  return { ...panel, boards, diff: diffBoards(boards.a, boards.b, true) };
 }

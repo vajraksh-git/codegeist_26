@@ -34,7 +34,7 @@ import { assess, requirement, releasePolicy, hash } from './assurance.mjs';
 
 const resolver = new Resolver();
 const active = (boards) => boards.b || boards.a || boards.art;
-const differences = (boards) => diffBoards(boards.a, boards.b);
+const differences = (boards) => diffBoards(boards.a, boards.b, true);
 const refs = (boards) => [...(boards.b?.components || []), ...(boards.a?.components || [])];
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
@@ -84,7 +84,16 @@ async function live(client, guard, issue, boards) {
   const all = await boardIssues(client, guard, issue, filenames);
   return mapHealth(refs(boards), all, { includeUnmatched: true });
 }
+async function comparisonIdentity(issue, input) {
+  const row = await kvs.get('review:' + issue.id);
+  const identity = {boardId:row?.boardId, a:row?.ids?.a || null, b:row?.ids?.b || null};
+  if (!identity.boardId || (!identity.a && !identity.b)) throw Error('Register or reimport the board revisions first.');
+  if (input.expectedComparison && JSON.stringify(input.expectedComparison) !== JSON.stringify(identity))
+    throw Error('The revision comparison changed. Refresh the review and try again.');
+  return identity;
+}
 async function newPin(issue, guard, input, boards, origin = 'jira') {
+  const identity = await comparisonIdentity(issue,input);
   await requirePermission(guard, issue.key, ['EDIT_ISSUES']);
   const c = component(boards, input.componentRef, input.revision);
   const severity = String(input.severity || '').toLowerCase();
@@ -92,7 +101,7 @@ async function newPin(issue, guard, input, boards, origin = 'jira') {
     throw Error('Choose info, warning or blocker severity.');
   return addPin(issue.id, {
     origin,
-    revisionId: (await kvs.get('review:' + issue.id))?.ids?.[input.revision || (boards.b ? 'b' : 'a')] || null,
+    revisionId: identity[input.revision || (boards.b ? 'b' : 'a')],
     componentRef: c.ref,
     x: c.x,
     y: c.y,
@@ -102,6 +111,7 @@ async function newPin(issue, guard, input, boards, origin = 'jira') {
 }
 async function newTask(issue, client, guard, input, boards) {
   await requirePermission(guard, issue.key, ['CREATE_ISSUES']);
+  const identity = await comparisonIdentity(issue,input);
   const pin = input.number ? await kvs.get(pinKey(issue.id, Number(input.number))) : null;
   if (input.number && !pin) throw Error('This review pin is unavailable.');
   const c =
@@ -112,9 +122,10 @@ async function newTask(issue, client, guard, input, boards) {
     ? 'Review ' + c.ref + ' · ' + pin.note.slice(0, 180)
     : text(input.summary, 'a summary', 240);
   const description = pin ? pin.note : text(input.description, 'a description', 4000);
-  const id = pin ? 'pin-' + pin.number : JSON.stringify([c.ref, summary, description]);
+  if (pin && ![identity.a,identity.b].includes(pin.revisionId)) throw Error('This comment belongs to another revision.');
+  const id = JSON.stringify([identity,pin ? 'pin-' + pin.number : [c.ref,summary,description]]);
   const key = taskKey(issue.id, id);
-  return withTaskReservation(
+  const result = await withTaskReservation(
     key,
     (markSubmitted) =>
       createFollowup(
@@ -127,6 +138,8 @@ async function newTask(issue, client, guard, input, boards) {
       ),
     () => recoverTask(client, issue, key),
   );
+  if(pin) await kvs.set(taskKey(issue.id,'pin-'+pin.number),result);
+  return result;
 }
 async function recoverTask(client, issue, key) {
   // Jira properties are committed in the create request. Recover the issue key after a lost response.
@@ -208,10 +221,13 @@ async function hub(client, project) {
       name: row.name,boardId:row.boardId,
       components: row.componentCount ?? row.refs.length,
       flags: row.flags,
+      departments:row.departments,
+      filenames:row.filenames,
+      reviewTasks:await reviewTasks(item,client,{boardId:row.boardId,a:row.ids?.a || null,b:row.ids?.b || null}),
       openPins: (await pinsFor(row.issueId)).filter((p) => !p.resolved).length,
     });
   }
-  return { projectKey: project.key, boards, blockers: blockers.size };
+  return { projectKey: project.key, boards, blockers: blockers.size, issues:issues.map(i=>({key:i.key,summary:i.fields.summary || i.key})) };
 }
 async function contextBoards(issue,guard,context={}) {
   const direct = await review(issue,true,guard);
@@ -328,6 +344,46 @@ define('verify-interface', async (issue, client, input, context) => {
   if (!(await kvs.get(key))) await kvs.set(key,row,{keyPolicy:'FAIL_IF_EXISTS'});
   return releaseReport(issue,client);
 });
+async function reviewTasks(issue,client,identity) {
+  if (!identity?.boardId) return [];
+  const rows = await records('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':');
+  const result = [];
+  for (const row of rows) {
+    try {
+      const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status`);
+      result.push({...row,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done'});
+    } catch(e) {
+      if (![403,404].includes(e.status)) throw e;
+      result.push({department:row.department,status:'Unavailable',done:false});
+    }
+  }
+  return result;
+}
+define('create-review-tasks', (issue,client,input)=>editReview(issue,client,async()=>{
+  if (!input.expectedComparison) throw Error('Refresh the comparison before creating tasks.');
+  const identity = await comparisonIdentity(issue,input);
+  await requirePermission(client,issue.key,['CREATE_ISSUES']);
+  const {boards}=await current(issue,client);
+  const changes=differences(boards);
+  const groups=[...new Set(input.departments || [])];
+  const results=[];
+  for(const department of groups){
+    const entries=changes.filter(c=>c.type===department);
+    if(!entries.length) throw Error('No changes for '+department);
+    const label=department.replace('_IMPACT','').toLowerCase();
+    const description=['Board '+identity.boardId,'Baseline '+identity.a,'Candidate '+identity.b,
+      'Review the following '+label+' changes and document the outcome.',
+      ...entries.map(c=>c.ref+' · '+c.field+' · '+c.before+' → '+c.after)].join('\n');
+    const key=taskKey(issue.id,JSON.stringify([identity,department]));
+    const task=await withTaskReservation(key,mark=>createFollowup(client,client,issue,
+      {summary:'Review '+label+' changes · '+issue.key,description,componentRef:'BOARD',operation:key},[],mark),
+      ()=>recoverTask(client,issue,key));
+    const row={...task,department};
+    await kvs.set('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':'+department,row);
+    results.push(row);
+  }
+  return results;
+}));
 define('hub');
 define('stage-chunk', stageChunk);
 define('finish-upload', finishUpload);
@@ -341,7 +397,7 @@ define('pins', async (issue, client) => {
 define('live', async (issue, client) => {
   const { boards } = await current(issue, client);
   const [health, pins] = await Promise.all([live(client, client, issue, boards), pinList(issue)]);
-  return { health, pins };
+  return { health, pins, reviewTasks: await reviewTasks(issue,client,await comparisonIdentity(issue,{}).catch(()=>null)) };
 });
 define('listConfluenceHardwareSources', listSources);
 
@@ -396,7 +452,7 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
           'A loaded source is unavailable. Clear the review or select replacement revisions first.',
         );
       const current = previous?.selection || {};
-      const { expectedSelection, artworkSlot, ...requested } = input;
+      const { expectedSelection, artworkSlot, confirmPair, ...requested } = input;
       if (expectedSelection && JSON.stringify(expectedSelection) !== JSON.stringify(current))
         throw Error('The review changed. Reopen Import to see the current selection.');
       let library = previous?.library || [],
@@ -431,6 +487,13 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
       const selectedIds = new Set(selectionIds(selection));
       library = library.filter((f) => selectedIds.has(f.id));
       const result = await importAttachments(client, [...files, ...library], selection);
+      if (result.boards.a && result.boards.b) {
+        const old = new Set(result.boards.a.components.map(c=>c.ref));
+        const next = result.boards.b.components;
+        const common = next.filter(c=>old.has(c.ref)).length;
+        if (common < Math.min(old.size,next.length)*0.5 && input.confirmPair !== true)
+          throw Error('These boards share few component references. Confirm the revision pair in Import.');
+      }
       await saveReview(
         issue,
         result.selection,
@@ -444,17 +507,19 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
     }),
   );
 define('pin', async (issue, client, input) =>
-  newPin(issue, client, input, (await current(issue, client)).boards),
+  input.expectedComparison ? editReview(issue,client,async()=>newPin(issue, client, input, (await current(issue, client)).boards)) : newPin(issue,client,input,(await current(issue,client)).boards),
 );
 define('task', async (issue, client, input) =>
-  newTask(issue, client, client, input, (await current(issue, client)).boards),
+  editReview(issue,client,async()=>newTask(issue, client, client, input, (await current(issue, client)).boards)),
 );
 define('resolve', async (issue, client, input) => {
   await requirePermission(client, issue.key, ['EDIT_ISSUES']);
+  const identity = await comparisonIdentity(issue,input);
   await current(issue, client);
   const key = pinKey(issue.id, Number(input.number)),
     pin = await kvs.get(key);
   if (!pin) throw Error('Review pin no longer exists.');
+  if(input.expectedComparison && ![identity.a,identity.b].includes(pin.revisionId)) throw Error('This comment belongs to another revision.');
   await kvs.set(key, { ...pin, resolved: true });
   return true;
 });
@@ -538,6 +603,8 @@ async function action(name, input, context) {
         to: boards.b.name,
         ...(releaseFiles.length ? { releaseFiles } : {}),
         changes: differences(boards),
+        comparison: await comparisonIdentity(issue,{}).catch(()=>null),
+        reviewTasks: await reviewTasks(issue,guard,await comparisonIdentity(issue,{}).catch(()=>null)),
       };
     }
     if (name === 'health') {
@@ -564,12 +631,14 @@ async function action(name, input, context) {
         affected,
       };
     }
+    const identity = await comparisonIdentity(issue,input);
+    const scopedInput = {...input,expectedComparison:identity};
     const c = component(boards, input.componentRef);
     const changes = differences(boards).filter((d) => d.ref === c.ref);
     const result =
       name === 'pin'
-        ? await newPin(issue, guard, input, boards, 'rovo')
-        : await newTask(issue, client, guard, input, boards);
+        ? await newPin(issue, guard, scopedInput, boards, 'rovo')
+        : await editReview(issue,guard,async()=>newTask(issue, client, guard, scopedInput, (await current(issue,client,false,guard)).boards));
     return {
       ...result,
       issueKey: issue.key,

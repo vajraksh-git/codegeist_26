@@ -294,7 +294,7 @@ export default function Board(props) {
       : props.board.bounds;
     const [x, y, u, v] = bounds;
     const scale = Math.min((size.width - 64) / Math.max(u - x, 2), (size.height - 70) / Math.max(v - y, 2));
-    pingStart.current = performance.now();
+    pingStart.current = -Infinity;
     setT((prev) => ({
       zoom: prev.zoom,
       x: ((x + u) / 2 - part.x) * scale * prev.zoom,
@@ -413,13 +413,6 @@ export default function Board(props) {
       {props.board && (
         <>
           <div className="navtools">
-            {props.board.format === 'kicad' && (
-              <select aria-label="Solder mask theme" value={mask} onChange={(e) => setMask(e.target.value)}>
-                {Object.keys(maskColors).map((c) => (
-                  <option key={c}>{c}</option>
-                ))}
-              </select>
-            )}
             <button onClick={() => zoom(0.8)} aria-label="Zoom out">
               −
             </button>
