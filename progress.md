@@ -148,3 +148,5 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - 39 Node tests passed, local browser smoke passed both real fixture pairs, responsive light/dark, camera and zero control-induced calls. Build and lint passed. Actual live Rovo/MCP and Jira link behavior remain to be verified.
 
 - Development deployment 4.8.0 succeeded from 782e8f9 before the additional UI clarification. Actual live PD-7 MotorCtrl loaded eight changes and docked Rovo screenshot captured. No live mutations. Subsequent visual refinement prioritizes findings at narrow widths and selected evidence, investigation guidance and actual Jira work inline; Vite and local browser checks passed. Existing primary storage and action semantics preserved.
+
+- Final commit 80e7722 deployed as development 4.9.0, Runs on Atlassian eligible. Main untouched; final local screenshots and actual 4.8 desktop Rovo sidebar inspected before deploying. Read-only final PD-7 opened with eight changes and Rovo visible. No live mutations or new scopes.
