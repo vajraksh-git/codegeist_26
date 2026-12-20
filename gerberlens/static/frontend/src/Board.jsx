@@ -133,10 +133,13 @@ function components(ctx, b, toggles, health, selected, changes, scale) {
       ctx.fill();
       ctx.stroke();
     }
-    if (diffColor && color) {
+    if (color) {
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(u + 1, y - 0.9, 3.2 / scale, 0, Math.PI * 2);
+      ctx.moveTo(u + 1, y - 0.9 - 4 / scale);
+      ctx.lineTo(u + 1 + 4 / scale,y - 0.9 + 4 / scale);
+      ctx.lineTo(u + 1 - 4 / scale,y - 0.9 + 4 / scale);
+      ctx.closePath();
       ctx.fill();
     }
     for (const p of c.pads) {
@@ -275,13 +278,16 @@ export default function Board(props) {
   useEffect(() => {
     fit();
     setHover(null);
-  }, [props.board?.name]);
+  }, [props.revisionKey,props.board?.name]);
   useEffect(() => {
-    const observer = new ResizeObserver(([e]) =>
-      setSize({ width: e.contentRect.width, height: e.contentRect.height }),
-    );
+    let frame;
+    const observer = new ResizeObserver(([e]) => {
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>setSize({width:e.contentRect.width,height:e.contentRect.height}));
+    });
     observer.observe(canvas.current);
-    return () => observer.disconnect();
+    return () => {observer.disconnect();cancelAnimationFrame(frame);};
+
   }, []);
   const pingStart = useRef(-Infinity);
   useEffect(() => {

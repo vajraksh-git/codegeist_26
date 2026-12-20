@@ -36,7 +36,7 @@ const post = (body) => ({
 });
 export function issueInfo(client, key) {
   if (!/^[A-Z][A-Z0-9_]*-[1-9]\d*$/i.test(key || '')) throw Error('Enter a Jira issue key such as HW-12.');
-  return json(client, route`/rest/api/3/issue/${key}?fields=project,attachment,issuetype,security,description,parent,issuelinks`);
+  return json(client, route`/rest/api/3/issue/${key}?fields=project,attachment,issuetype,security,description,parent,issuelinks,summary`);
 }
 export async function requirePermission(client, key, permissions) {
   const result = await json(

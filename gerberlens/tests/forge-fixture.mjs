@@ -52,9 +52,12 @@ const unrelatedBug = {
 };
 const secretBug = { ...visibleBug, id: '1003', key: 'HW-3' };
 const reply = (v, status = 200) => Response.json(v, { status });
+export const storageReads = [];
 const kvs = {
   async get(k) {
-    return structuredClone(rows.get(k));
+    const value=rows.get(k);
+    storageReads.push({key:k,bytes:Buffer.byteLength(JSON.stringify(value ?? null))});
+    return structuredClone(value);
   },
   async set(k, v, opt) {
     if (Buffer.byteLength(JSON.stringify(v)) > 240 * 1024) throw Error('KVS value limit');
@@ -134,6 +137,8 @@ function client(actor) {
           { object: { url: 'https://other.invalid/wiki/spaces/HW/pages/72/Other' } },
         ]);
       if (endpoint === 'issue/HW-1') return allow ? reply(issue) : reply({}, 404);
+      const task = tasks.find(t=>endpoint==='issue/'+t.key);
+      if(task) return allow ? reply({...task,fields:{...task.fields,status:{name:'To Do',statusCategory:{key:'new'}}}}) : reply({},404);
       if (endpoint === 'mypermissions')
         return reply({
           permissions: Object.fromEntries(

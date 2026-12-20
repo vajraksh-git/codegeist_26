@@ -15,7 +15,8 @@ host = subprocess.Popen(
     text=True,
 )
 bridge = """
-window.__bridge={callBridge:async(op,args)=>{
+window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
+  if(op==="invoke")window.invocations.push(args.functionKey);
   const hub=location.search.includes('hub');
   if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'},modal:{workspace:true}})}};
   if(op==='invoke') return (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
@@ -53,7 +54,7 @@ try:
                 files / "PowerCtrl_Profile.gko",
             ]
         )
-        expect(page.get_by_role("heading", name="PowerCtrl_RevB")).to_be_visible(
+        expect(page.get_by_role("heading", name="PowerCtrl")).to_be_visible(
             timeout=15000
         )
         pixel_check = """rgb=>{const c=document.querySelector('canvas'), p=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
@@ -61,12 +62,12 @@ try:
           return false;}"""
         page.wait_for_function(pixel_check, arg=[20, 83, 45])
         page.set_viewport_size({"width":1000,"height":560})
-        assert page.evaluate("document.documentElement.scrollHeight<=innerHeight")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.get_by_label("Board views").select_option("overlay")
         expect(page.get_by_label("Diff legend")).to_contain_text("Removed")
         expect(page.get_by_text("PA5", exact=True)).to_be_visible()
         expect(
-            page.locator(".finding-row").filter(has_text="IC / Chip")
+            page.locator(".finding-row").filter(has_text="Pin 14")
         ).to_be_visible()
         expect(page.get_by_label("Jira status")).to_contain_text("Open blocker")
         expect(page.get_by_label("Jira status")).not_to_contain_text("In progress")
@@ -86,6 +87,7 @@ try:
         page.evaluate(
             """()=>window.__bridge.callBridge('invoke',{functionKey:'test-agent-pin',payload:{issueKey:'HW-1',componentRef:'R14',note:'Check sourcing',severity:'info'}})"""
         )
+        button("Refresh").click()
         expect(page.get_by_text("Check sourcing", exact=False)).to_be_visible(
             timeout=10000
         )
@@ -157,7 +159,7 @@ try:
             page.get_by_label("Select all Gerbers").uncheck()
             button("Load selection").click()
             expect(
-                page.get_by_role("heading", name=native.stem, exact=True)
+                page.get_by_role("heading", name=native.stem.split("_Rev")[0], exact=True)
             ).to_be_visible(timeout=20000)
             # Dispatch input every animation frame. Measure actual frame intervals under pan and zoom.
             canvas = page.locator("canvas")
@@ -193,8 +195,32 @@ try:
         expect(page.locator(".board-title h1")).to_be_visible()
         expect(page.locator(".finding-row").first).to_be_visible()
         page.set_viewport_size({"width":1000,"height":560})
+        before_calls=page.evaluate("window.invocations.length")
+        for width in [1400,1100,850,600,1100]:
+            page.set_viewport_size({"width":width,"height":600})
+            expect(page.locator("canvas")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), width
+            page.evaluate("window.scrollTo(0,0)")
+            page.screenshot(path=str(root / "evidence" / f"polish-workspace-{width}.png"))
+        page.get_by_label("Filter departments").select_option("Firmware")
+        expect(page.locator(".finding-row")).to_have_count(1)
+        page.get_by_label("Filter departments").select_option("All")
+        button("Fit").click()
+        page.evaluate("document.documentElement.setAttribute('data-color-mode','dark')")
+        page.evaluate("window.scrollTo(0,0)")
+        page.screenshot(path=str(root / "evidence" / "polish-workspace-dark.png"))
+        page.evaluate("document.documentElement.removeAttribute('data-color-mode')")
+        assert page.evaluate("window.invocations.length")==before_calls
         page.screenshot(path=str(root / "evidence" / "redesign-local-workspace.png"))
         page.set_viewport_size({"width":1000,"height":560})
+        button("Create review tasks").click()
+        expect(page.get_by_role("dialog",name="Create review tasks")).to_be_visible()
+        button("Create 3 tasks").click()
+        expect(button("Review tasks (3)")).to_be_visible()
+        expect(button("Create review tasks")).to_have_count(0)
+        button("Review tasks (3)").click()
+        expect(page.locator(".department-task")).to_have_count(3)
+        button("Changes (4)").click()
         page.get_by_text("Component details & comments",exact=True).click()
         page.get_by_label("Find part").fill("J1")
         page.locator(".part-results button").first.click()

@@ -53,3 +53,29 @@ test('departmental tasks are revision-scoped, repeatable and stale requests fail
   const stale=await panel('create-review-tasks',{...input,expectedComparison:{...expectedComparison,b:'stale'}});
   assert.match(stale.error,/comparison changed/);
 });
+
+test('status refresh reads metadata without loading source packs or geometry',async()=>{
+  reset();
+  const {storageReads}=await import('./forge-fixture.mjs');
+  await panel('sample');
+  const kvs=globalThis.fixture.kvs;
+  const oldModel=await kvs.get('review:'+issue.id);
+  const oldSource=await kvs.get('artwork:'+issue.id);
+  const oldBytes=2*Buffer.byteLength(JSON.stringify(oldModel))+Buffer.byteLength(JSON.stringify(oldSource));
+  storageReads.length=0;
+  assert.ok((await panel('live')).data);
+  assert.ok((await panel('pins')).data);
+  assert.ok(storageReads.every(r=>!r.key.startsWith('review:')&&!r.key.startsWith('artwork:')));
+  const newBytes=storageReads.reduce((sum,r)=>sum+r.bytes,0);
+  console.log('Fixture heavy-path read estimate:',oldBytes,'bytes (old live + pins),',newBytes,'bytes (new live + pins)');
+  assert.ok(newBytes<oldBytes);
+});
+
+test('compact list does not retrieve full source records and retains review identity',async()=>{
+  reset();const {storageReads}=await import('./forge-fixture.mjs');
+  const imported=(await panel('sample')).data;
+  storageReads.length=0;
+  const list=(await panel('hub',{compact:true},true)).data;
+  assert.equal(list.boards[0].boardId,imported.boardId);
+  assert.ok(storageReads.every(r=>!r.key.startsWith('review:')&&!r.key.startsWith('artwork:')));
+});

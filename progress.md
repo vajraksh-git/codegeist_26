@@ -136,3 +136,9 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - Remaining: external MCP and real Jira integration checks after authorized deployment; historical provenance and legacy tool write guarantees require further refinement.
 
 - Browser smoke passed, and actual local screenshots at desktop and 1000×560 were inspected. Improved heading contrast and viewer controls. Forge lint succeeded with the authenticated CLI. No deployment performed.
+
+## Workspace polish and storage quota
+- Recoverable checkpoint: 2ae4feb, already pushed to origin/main.
+- Implemented review summary, progress, Changes/Review tasks switch, searchable Jira picker, missing-group creation, compact list, 40/60 wide layout and stacked narrow layout. Removed redundant background polling. Status and comment refresh uses permission-checked project metadata; compact list avoids heavy geometry and old aggregate scans.
+- Local fixture estimates: 26,189 to 1,802 direct KVS bytes for one live + pins pair, excluding queries and billing overhead. MotorCtrl local pair produces eight actual changes, PowerCtrl produces four.
+- 38 Node tests, production build, responsive Playwright checks and Forge lint passed. Simulated dark theme and Rovo width changes locally. External MCP, actual billing and installed modal verification remain pending. No deployment or new permissions.

@@ -85,7 +85,7 @@ async function live(client, guard, issue, boards) {
   return mapHealth(refs(boards), all, { includeUnmatched: true });
 }
 async function comparisonIdentity(issue, input) {
-  const row = await kvs.get('review:' + issue.id);
+  const row = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
   const identity = {boardId:row?.boardId, a:row?.ids?.a || null, b:row?.ids?.b || null};
   if (!identity.boardId || (!identity.a && !identity.b)) throw Error('Register or reimport the board revisions first.');
   if (input.expectedComparison && JSON.stringify(input.expectedComparison) !== JSON.stringify(identity))
@@ -196,7 +196,20 @@ async function panel(issue, client) {
     pins: stored?.sourcePack ? await pinList(issue) : [],
   };
 }
-async function hub(client, project) {
+async function hub(client, project, compact = false) {
+  if(compact) {
+    const boards=[];
+    for(const row of await records('project:'+project.id+':')){
+      if(row.cleared || !row.issueKey) continue;
+      let issue;
+      try {issue=await issueInfo(client,row.issueKey);} catch(error){if([403,404].includes(error.status))continue;throw error;}
+      if(String(issue.fields.project.id)!==String(project.id) || !(await sourcesVisible(issue,row.selection,row.library,client)))continue;
+      const identity={boardId:row.boardId,a:row.ids?.a || null,b:row.ids?.b || null};
+      boards.push({issueKey:issue.key,summary:issue.fields.summary || issue.key,name:row.name,boardId:row.boardId,
+        filenames:row.filenames,flags:row.flags,departments:row.departments,reviewTasks:await reviewTasks(issue,client,identity)});
+    }
+    return {projectKey:project.key,boards};
+  }
   const [meta, issues] = await Promise.all([
     records('project:' + project.id + ':'),
     projectIssues(client, client, project.id, true),
@@ -217,7 +230,7 @@ async function hub(client, project) {
     );
     for (const ticket of health.linked) if (ticket.state === 'blocker') blockers.add(ticket.key);
     boards.push({
-      issueKey: item.key,
+      issueKey: item.key,summary:item.fields.summary || item.key,
       name: row.name,boardId:row.boardId,
       components: row.componentCount ?? row.refs.length,
       flags: row.flags,
@@ -227,11 +240,11 @@ async function hub(client, project) {
       openPins: (await pinsFor(row.issueId)).filter((p) => !p.resolved).length,
     });
   }
-  return { projectKey: project.key, boards, blockers: blockers.size, issues:issues.map(i=>({key:i.key,summary:i.fields.summary || i.key})) };
+  return { projectKey: project.key, boards, blockers: blockers.size, issues:issues.filter(i=>!i.fields.issuetype?.subtask).slice(0,100).map(i=>({key:i.key,summary:i.fields.summary || i.key})) };
 }
 async function contextBoards(issue,guard,context={}) {
-  const direct = await review(issue,true,guard);
-  if (direct && !direct.cleared) return direct.stale ? [] : [issue];
+  const direct = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  if (direct && !direct.cleared) return await sourcesVisible(issue,direct.selection,direct.library,guard) ? [issue] : [];
   if (filesFor(issue).length) return [];
   const keys = new Set([issue.fields.parent?.key,...(issue.fields.issuelinks || [])
     .map(link=>link.inwardIssue?.key || link.outwardIssue?.key)].filter(Boolean));
@@ -240,16 +253,16 @@ async function contextBoards(issue,guard,context={}) {
     if (!linkedKey) continue;
     let linked;
     try { linked=await issueInfo(guard,linkedKey); } catch(e) { if([403,404].includes(e.status)) continue; throw e; }
-    const accessible=await review(linked,true,guard);
-    if(accessible && !accessible.stale && !accessible.cleared) matches.push(linked);
+    const accessible=await kvs.get('project:'+linked.fields.project.id+':'+linked.id);
+    if(accessible && !accessible.cleared && await sourcesVisible(linked,accessible.selection,accessible.library,guard)) matches.push(linked);
   }
   return matches;
 }
 define('issue-card',async(issue,client,input,context)=>{
   const boards=await contextBoards(issue,client,context);
   if(boards.length!==1) return {choices:boards.map(b=>b.key),message:boards.length?'Choose the board for this issue.':'Import Jira attachments or choose a linked Confluence release.'};
-  const source=boards[0], stored=await review(source,true,client);
-  const meta=await kvs.get('project:'+source.fields.project.id+':'+source.id);
+  const source=boards[0], meta=await kvs.get('project:'+source.fields.project.id+':'+source.id);
+  const stored=meta;
   return {boardKey:source.key,name:meta?.name || source.key,
     message:stored.ids?'Registered revision '+(stored.ids.b || stored.ids.a || stored.ids.art).slice(0,12):'Existing hardware is ready to register.'};
 });
@@ -258,7 +271,17 @@ function define(name, handle) {
     try {
       const client = uiClient(),
         project = context.extension.project;
-      if (name === 'hub') return { data: await hub(client, project) };
+      if (name === 'hub') return { data: await hub(client, project,payload?.compact===true) };
+      if (name === 'search-review-issues') {
+        if (!project?.id) throw Error('Open Hardware Reviews in a Jira project.');
+        const q=String(payload?.query || '').trim().slice(0,100);
+        if(!q) return {data:[]};
+        const literal=q.replaceAll('\\','\\\\').replaceAll('"','\\"');
+        const match=/^[A-Z][A-Z0-9_]*-\d+$/i.test(q) ? 'key = "'+literal+'"' : 'summary ~ "'+literal+'"';
+        const result=await json(client,route`/rest/api/3/search/jql`,{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({jql:'project = '+Number(project.id)+' AND issuetype not in subTaskIssueTypes() AND ('+match+') ORDER BY updated DESC',fields:['summary','issuetype'],maxResults:25})});
+        return {data:result.issues.filter(i=>!i.fields.issuetype?.subtask).map(i=>({key:i.key,summary:i.fields.summary || i.key}))};
+      }
       const key = context.extension.issue?.key || (project?.id ? payload?.issueKey : null);
       if (!key) throw Error('Open this action from the Jira board review issue.');
       let issue = await issueInfo(client, key);
@@ -350,8 +373,8 @@ async function reviewTasks(issue,client,identity) {
   const result = [];
   for (const row of rows) {
     try {
-      const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status`);
-      result.push({...row,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done'});
+      const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status,assignee`);
+      result.push({...row,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done'});
     } catch(e) {
       if (![403,404].includes(e.status)) throw e;
       result.push({department:row.department,status:'Unavailable',done:false});
@@ -378,7 +401,7 @@ define('create-review-tasks', (issue,client,input)=>editReview(issue,client,asyn
     const task=await withTaskReservation(key,mark=>createFollowup(client,client,issue,
       {summary:'Review '+label+' changes · '+issue.key,description,componentRef:'BOARD',operation:key},[],mark),
       ()=>recoverTask(client,issue,key));
-    const row={...task,department};
+    const row={...task,department,refs:[...new Set(entries.map(c=>c.ref))],changeCount:entries.length};
     await kvs.set('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':'+department,row);
     results.push(row);
   }
@@ -388,16 +411,25 @@ define('hub');
 define('stage-chunk', stageChunk);
 define('finish-upload', finishUpload);
 define('panel', panel);
-define('pins', async (issue, client) => {
-  const stored = await review(issue, true, client);
-  if (!stored || stored.stale || stored.cleared)
-    throw Error('Import the current attachments before reading pins.');
+async function visibleMetadata(issue,client) {
+  const row = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  if (!row || row.cleared || !(await sourcesVisible(issue,row.selection,row.library,client)))
+    throw Error('Import the current attachments before reading review status.');
+  return row;
+}
+define('pins', async (issue,client) => {
+  await visibleMetadata(issue,client);
   return pinList(issue);
 });
-define('live', async (issue, client) => {
-  const { boards } = await current(issue, client);
-  const [health, pins] = await Promise.all([live(client, client, issue, boards), pinList(issue)]);
-  return { health, pins, reviewTasks: await reviewTasks(issue,client,await comparisonIdentity(issue,{}).catch(()=>null)) };
+define('live', async (issue,client,input) => {
+  const row = await visibleMetadata(issue,client);
+  const identity={boardId:row.boardId,a:row.ids?.a || null,b:row.ids?.b || null};
+  if(input.expectedComparison && JSON.stringify(input.expectedComparison)!==JSON.stringify(identity))
+    return {changed:true};
+  const related=await boardIssues(client,client,issue,row.filenames || [row.name]);
+  const health=mapHealth(row.refs.map(ref=>({ref})),related,{includeUnmatched:true});
+  const [pins,tasks]=await Promise.all([pinList(issue),reviewTasks(issue,client,identity)]);
+  return {health,pins,reviewTasks:tasks};
 });
 define('listConfluenceHardwareSources', listSources);
 
