@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { invoke, router, view, rovo } from '@forge/bridge';
+import { invoke, router, view, rovo, Modal } from '@forge/bridge';
 import Board, { layerNames } from './Board';
 import { componentCategory } from './component-category.mjs';
 import ImportDrawer from './ImportDrawer';
@@ -334,14 +334,14 @@ function Inspector({
     </>
   );
 }
-function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
+function Review({ issueKey, readOnly = false, onHubRefresh, initialRef, startImport = false }) {
   const [data, setData] = useState(null),
     [live, setLive] = useState(null),
     [mode, setMode] = useState('b'),
     [layers, setLayers] = useState(toggles),
     [selected, setSelected] = useState(''),
     [tab, setTab] = useState('inspect');
-  const [importing, setImporting] = useState(false),
+  const [importing, setImporting] = useState(startImport),
     [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
@@ -470,8 +470,12 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
       setBusy('');
     }
   }
+  const [fabricationSlot,setFabricationSlot] = useState("b");
   const boards = data?.boards || {},
-    board = mode === 'overlay' ? boards.b : boards[mode];
+    semanticSlot = boards[fabricationSlot] ? fabricationSlot : boards.b ? 'b' : 'a',
+    binding = data?.fabrication,
+    hasArtwork = boards.art && ((!boards.a && !boards.b) || (binding && binding.boardId === data.boardId && binding.artifact === data.ids?.art && binding.revision === data.ids?.[semanticSlot])),
+    board = mode === 'overlay' ? boards.b : mode === 'art' && !hasArtwork ? null : boards[mode];
   const sourceHealth = live?.health;
   const boardRefs = new Set(board?.components.map((c) => c.ref));
   const health = sourceHealth && {
@@ -484,8 +488,8 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
         : [],
   };
   const visibleStatuses = new Set(health?.linked.map((ticket) => ticket.state));
-  const pins = live?.pins || data?.pins || [],
-    diff = data?.diff || [];
+  const pins = mode === 'art' ? [] : (live?.pins || data?.pins || []).filter(p=>p.revisionId && p.revisionId === data?.ids?.[mode === 'overlay' ? 'b' : mode]),
+    diff = mode === 'art' ? [] : data?.diff || [];
   const [focus, setFocus] = useState(null);
   const [investigation,setInvestigation] = useState(null);
   useEffect(()=>{
@@ -591,7 +595,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
             </button>
           ))}
         </div>
-        {board && (
+        {data?.boards && (
           <div className="view-strip" aria-label="Board views">
             {[
               ['a', 'Rev A'],
@@ -599,9 +603,9 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
               ['overlay', 'Diff'],
               ['art', 'Gerber'],
             ]
-              .filter(([k]) => (k === 'overlay' ? boards.a && boards.b : boards[k]))
+              .filter(([k]) => (k === 'overlay' ? boards.a && boards.b : k === 'art' || boards[k]))
               .map(([k, label]) => (
-                <button aria-pressed={mode === k} key={k} onClick={() => setMode(k)}>
+                <button aria-pressed={mode === k} key={k} onClick={() => {setMode(k);setSelected("");setFocus(null);if(k!=="art")setFabricationSlot(k==="overlay"?"b":k);}}>
                   {label}
                 </button>
               ))}
@@ -669,9 +673,9 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
           <p>Open Import to choose KiCad revisions or fabrication layers.</p>
         </section>
       ) : (
-        <div className="review-grid">
+        <div className={"review-grid"+(mode==="art"?" fabrication-view":"")}>
           <section className="workbench">
-            <Board
+            {mode === "art" && !board ? <section className="empty-stage"><h2>No fabrication files associated with this revision.</h2><p>Choose the correct layers and their revision in Import.</p><button onClick={openImport}>Associate fabrication files</button></section> : <Board
               focus={focus}
               board={board}
               old={mode === 'overlay' ? boards.a : null}
@@ -681,7 +685,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
               health={health}
               pins={pins}
               onSelect={pick}
-            />
+            />}
             {board && (
               <>
                 <div className="layerbar">
@@ -743,7 +747,7 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
               </>
             )}
           </section>
-          <aside>
+          {mode !== "art" && <aside>
             <div className="tabs">
               {[
                 ['inspect', 'Inspector & Comments'],
@@ -784,13 +788,13 @@ function Review({ issueKey, readOnly = false, onHubRefresh, initialRef }) {
                 <Links health={board ? health : { linked: [] }} />
               )}
             </div>
-          </aside>
+          </aside>}
         </div>
       )}
     </div>
   );
 }
-function ReleaseOverview({issueKey,onInspect}) {
+function ReleaseOverview({issueKey,onInspect,onImport}) {
   const [teams,setTeams] = useState('');
   const [report,setReport] = useState(null), [error,setError] = useState('');
   useEffect(() => {
@@ -799,9 +803,9 @@ function ReleaseOverview({issueKey,onInspect}) {
       .catch(e => {if(active) setError(e.message);});
     return () => {active = false;};
   },[issueKey]);
-  if (!report) return <p role="status">{error || 'Retrieving revision and requirement evidence...'}</p>;
+  if (!report) return <section className="release-overview"><h2>{error ? 'Set up release assessment' : 'Opening release assessment'}</h2><p role="status">{error || 'Retrieving revision and requirement evidence...'}</p>{error && <>{error.startsWith('Register') && <button className="primary" onClick={async()=>{try {setReport(await call('register-revisions',{issueKey}));setError('');}catch(e){setError(e.message);}}}>Register existing revisions</button>} <button onClick={onImport}>Import hardware</button></>}</section>;
   return <section className="release-overview"><h2>{report.state}</h2><p>{report.reason}</p>
-    <p>Revision <code>{report.current.slice(0,12)}</code> &middot; {report.changes.length} changes &middot; {report.findings.filter(f=>f.stale).length} stale verifications</p>
+    <div className="readiness-counts">{[['Confirmed conflicts', report.findings.filter(f=>f.status==='Confirmed conflict').length],['Stale verifications',report.findings.filter(f=>f.stale).length],['Missing evidence',report.findings.filter(f=>f.status==='Insufficient evidence').length],['Applicable reviews',report.findings.filter(f=>['Verified','Unaffected'].includes(f.status)).length]].map(([label,n])=><div key={label}><span>{label}</span><strong>{n}</strong></div>)}</div><p>Revision <code>{report.current.slice(0,12)}</code> &middot; {report.changes.length} changes &middot; {report.findings.filter(f=>f.stale).length} stale verifications</p>
     {error && <p role="alert">{error}</p>}
     {report.findings.map(f=><article key={f.contract.id}><strong>{f.status} &middot; {f.contract.ref}</strong>
       <button onClick={()=>onInspect(f.contract.ref)}>Inspect {f.contract.ref}</button><p><Ticket id={f.contract.id}/> {f.contract.requirement} &middot; {f.contract.owner || 'Owner unspecified'}</p>
@@ -850,6 +854,7 @@ function Hub({ projectKey }) {
       clearInterval(timer);
     };
   }, [tick]);
+  const [importNow,setImportNow] = useState(false);
   const sum = (k) => data?.boards.reduce((s, b) => s + b[k], 0) ?? '…';
   return (
     <main className="hub-workspace">
@@ -858,25 +863,12 @@ function Hub({ projectKey }) {
           {error}
         </div>
       )}
-      <div className="kpis">
-        {[
-          [sum('components'), 'Total components'],
-          [data?.blockers ?? '…', 'Open blockers on board'],
-          [sum('flags'), 'Rev impact flags'],
-          [sum('openPins'), 'Open comments'],
-        ].map(([n, s]) => (
-          <div key={s}>
-            <strong>{n}</strong>
-            <span>{s}</span>
-          </div>
-        ))}
-      </div>
       {data?.boards.length > 0 ? (
         <>
           <div className="hub-switch">
             <label>
               Review board{' '}
-              <select value={selected} onChange={(e) => setSelected(e.target.value)}>
+              <select value={selected} onChange={(e) => {setSelected(e.target.value);setTarget(null);setViewer(false);setImportNow(false)}}>
                 {data.boards.map((b) => (
                   <option key={b.issueKey} value={b.issueKey}>
                     {b.issueKey} · {b.name}
@@ -885,8 +877,8 @@ function Hub({ projectKey }) {
               </select>
             </label>
           </div>
-          <button onClick={()=>setViewer(!viewer)}>{viewer ? "Release overview" : "Inspect board changes"}</button>
-          {viewer ? <Review key={selected} initialRef={target} issueKey={selected} readOnly onHubRefresh={refresh} /> : <ReleaseOverview key={selected+tick} issueKey={selected} onInspect={ref=>{setTarget(ref);setViewer(true);}}/>}
+          <nav className="command-nav"><button aria-pressed={!viewer} onClick={()=>setViewer(false)}>Overview</button><button aria-pressed={viewer} onClick={()=>{setImportNow(false);setViewer(true)}}>Board workspace</button></nav>
+          {viewer ? <Review key={selected} initialRef={target} startImport={importNow} issueKey={selected} readOnly onHubRefresh={refresh} /> : <ReleaseOverview key={selected+tick} issueKey={selected} onImport={()=>{setImportNow(true);setViewer(true)}} onInspect={ref=>{setTarget(ref);setViewer(true);}}/>}
         </>
       ) : (
         <p className="loading">
@@ -897,6 +889,12 @@ function Hub({ projectKey }) {
       )}
     </main>
   );
+}
+function IssueCard({issueKey}) {
+  const [info,setInfo] = useState(null), [error,setError]=useState('');
+  useEffect(()=>{let active=true;call('issue-card',{issueKey}).then(r=>{if(active)setInfo(r)}).catch(e=>{if(active)setError(e.message)});return ()=>{active=false};},[issueKey]);
+  const open=async(importing)=>{try{await new Modal({resource:'main',size:'xlarge',context:{workspace:true,importing,boardKey:info?.boardKey || issueKey},onClose:()=>call('issue-card',{issueKey}).then(setInfo).catch(e=>setError(e.message))}).open()}catch(e){setError(e.message)}};
+  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open board workspace' : 'Import hardware'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}<small>GerberLens · V3.1</small></section>;
 }
 function App() {
   const [ctx, setCtx] = useState(null),
@@ -915,7 +913,7 @@ function App() {
     );
   if (!ctx) return <p className="loading">Connecting to Jira…</p>;
   return ctx.extension.issue ? (
-    <Review issueKey={ctx.extension.issue.key} />
+    ctx.extension.modal?.workspace ? <Review issueKey={ctx.extension.modal.boardKey || ctx.extension.issue.key} startImport={ctx.extension.modal.importing} /> : <IssueCard issueKey={ctx.extension.issue.key} />
   ) : (
     <Hub projectKey={ctx.extension.project.key} />
   );

@@ -17,7 +17,7 @@ host = subprocess.Popen(
 bridge = """
 window.__bridge={callBridge:async(op,args)=>{
   const hub=location.search.includes('hub');
-  if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'}})}};
+  if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'},modal:{workspace:true}})}};
   if(op==='invoke') return (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
 }};
 window.violations=[];
@@ -96,7 +96,12 @@ try:
         expect(page.get_by_text("Check sourcing", exact=False)).to_have_count(0)
         button("All comments").click()
         button("Gerber").click()
-        expect(page.get_by_role("heading", name="Fabrication layers")).to_be_visible()
+        expect(page.get_by_role("heading", name="No fabrication files associated with this revision.")).to_be_visible()
+        expect(page.locator("aside")).to_have_count(0)
+        button("Associate fabrication files").click()
+        page.get_by_label("Fabrication source belongs to").select_option("b")
+        button("Load selection").click()
+        button("Gerber").click()
         expect(page.locator("canvas")).to_be_visible()
         page.wait_for_function(
             """()=>{const c=document.querySelector('canvas');return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0)}"""
@@ -109,9 +114,11 @@ try:
             """s=>{const dt=new DataTransfer();dt.items.add(new File([s],'drop.gko'));document.querySelector('.upload-drop').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));}""",
             gerber,
         )
-        expect(
-            page.get_by_role("heading", name="2 fabrication layers", exact=True)
-        ).to_be_visible()
+        expect(button("Associate fabrication files")).to_be_visible()
+        button("Associate fabrication files").click()
+        page.get_by_label("Fabrication source belongs to").select_option("b")
+        button("Load selection").click()
+        button("Gerber").click()
         expect(button("Diff")).to_be_visible()
         notes = page.locator("details.parser-notes")
         expect(notes.locator("summary")).to_contain_text("Parser notes")
@@ -180,7 +187,7 @@ try:
             "window.violations"
         )
         page.goto(url + "/?hub")
-        page.get_by_role("button", name="Inspect board changes").click()
+        page.get_by_role("button", name="Board workspace").click()
         expect(page.locator(".board-title h1")).to_be_visible()
         page.set_viewport_size({"width":1000,"height":560})
         assert page.evaluate("document.documentElement.scrollHeight<=innerHeight")

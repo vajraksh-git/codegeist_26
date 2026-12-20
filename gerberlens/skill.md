@@ -50,3 +50,6 @@ Copyright GerberLens contributors. This skill is available under the [MIT Licens
 ## Development verification
 
 The fixture in samples/firmware/interface.json starts on the Rev A net. Run samples/firmware/check.mjs with the board path and config path. Compare the old config against Rev B, update a local copy, and rerun the same check. Retain the command, revision hash and output as evidence for review.
+## Resolving a review issue
+
+For a read request, supply the current Jira key. When multiple visible review boards are returned, ask which review issue to use. If there is only a linked specification, report available source files and the import step. Never interpret an unassociated Gerber layer as evidence for a KiCad revision.

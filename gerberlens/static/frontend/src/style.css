@@ -1102,3 +1102,9 @@ button.source-link:hover {
 .release-overview {padding:0.75rem 1rem;overflow:auto;line-height:1.5}
 .release-overview article {border-top:1px solid #64748b66;padding:0.75rem 0}
 .release-overview form {display:flex;flex-wrap:wrap;gap:0.5rem;padding-block:0.5rem}
+.issue-card{padding:14px 18px;min-height:116px;line-height:1.45}.issue-card p{margin:5px 0 10px}.issue-card small{color:var(--muted);margin-left:14px}
+.hub-workspace{height:auto;min-height:300px;overflow:visible;padding:12px;gap:8px}
+.command-nav{display:flex;gap:12px;border-bottom:1px solid var(--border)}.command-nav button{border:0;border-radius:0;background:transparent}.command-nav button[aria-pressed=true]{border-bottom:2px solid var(--mint)}
+.readiness-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}.readiness-counts div{border:1px solid var(--border);border-radius:6px;padding:12px}.readiness-counts strong{display:block;font-size:22px}
+.review-shell .fabrication-view{grid-template-columns:minmax(0,1fr)}.hub-workspace .review-shell{min-height:480px}.release-overview{overflow:visible}
+.hub-workspace:has(.review-shell){height:100dvh;min-height:460px;box-sizing:border-box}.hub-workspace .review-shell{min-height:320px}.hub-switch{margin:0}

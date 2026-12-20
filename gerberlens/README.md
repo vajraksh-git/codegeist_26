@@ -96,3 +96,6 @@ After upgrading, import a restricted Confluence release as an authorized reviewe
 ## Release Command Center
 
 Import the current board selection to register content hashes, then open the project page. The assessment connects measured changes to linked Jira requirements and revision-specific reviewer evidence. Use **Inspect board changes** for the existing canvas. The ECO Coordinator and the MCP read tool return the same findings. See [the reproducible demo](DEMO.md), [architecture](ARCHITECTURE.md) and [test report](TEST_REPORT.md).
+## Repairing an existing workspace
+
+Open the GerberLens issue card and choose **Open board workspace** for the full-size modal. On the project Overview, **Register existing revisions** reads the accessible original attachments and computes their hashes. If a source has moved, use **Import hardware** to select its replacement. To inspect fabrication files, choose the files in Import and explicitly select the matching KiCad revision under **Fabrication source belongs to**.

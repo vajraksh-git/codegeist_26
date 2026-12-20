@@ -9,3 +9,6 @@ The Jira resolver and signed-in Rovo/MCP action call the same assessment. Source
 Limitations include two-slot investigation, on-demand recomputation and structured Jira descriptions rather than extraction of free-text specifications. Release policy and contract authorship rely on Jira issue edit permissions. The assessment covers the implemented interfaces only.
 
 A linked Jira requirement can reference a structured Confluence code block using gerberlens.spec-link.v1. The resolver reads the page with caller permissions, validates the board, type and component, requires one matching contract, and binds the page version to the evidence. Ambiguous or inaccessible specs prevent an assessment.
+## Fabrication identity
+
+A registered review has a persisted board UUID. Explicit fabrication associations include the UUID, semantic revision hash and artwork hash. Legacy mixed reviews require association. Their original bytes and comment records remain stored. Physical fit is a reviewer decision. The existing storage index still uses the home Jira issue ID, which limits multiple independent board lifecycles within one issue.

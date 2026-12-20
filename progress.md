@@ -121,3 +121,10 @@ Paths below are relative to the Forge app except for the workspace tracker.
 - [x] 33 Node tests passed, including mocked Jira/Confluence workflows. Vite build and production browser smoke passed. Upgraded development installation with the two requested Graph scopes.
 - [ ] Live test the V2 Jira, Confluence, Graph, Rovo and IDE workflow using a dedicated demo project. Confirm access denial with a second account.
 - [ ] Expand historical revision navigation, review-role policy, cross-revision comment filtering, impact resolution history and automatic discovery of prior validation work on child issues.
+## 2026-12-10 · Product correctness repairs
+
+- Checkpointed V2 at 022c0f0. Added explicit board/revision/artwork binding, migration and import recovery, compact Jira issue card with a modal, related-board lookup and Confluence source guidance.
+- Local verification: 35 tests and production browser smoke passed. Live PD-9 opened at Atlassian sign-in. Awaiting authenticated inspection, screenshots and real Rovo/Graph/MCP invocation. No demo records created in Jira.
+
+## Signed-in development verification · 4.4.0
+PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal had no imported review. Removed that implicit association and validated requested modal targets through direct Jira relationships. The page titled PowerCtrl Hardware Release lists MotorCtrl A/B files. Loaded the bundled PowerCtrl sample explicitly on PD-9. Measured a 121 px issue card and 601 px modal, confirmed J1 moved 2.5 mm, Rev B Gerber renders without the semantic sidebar, and Rev A correctly has no fabrication. The live Coordinator returned four matching changes and insufficient evidence. Its enclosure-risk wording remains stronger than the available verification. Browser captures are under gerberlens/evidence. External MCP and Graph remain unverified.

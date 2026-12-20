@@ -20,3 +20,6 @@ In the development space, paste the J1 JSON object from the fixture into a Confl
 ### Firmware exercise
 
 Run `node samples/firmware/check.mjs samples/PowerCtrl_RevA.kicad_pcb samples/firmware/interface.json` from the app root. Repeat for Rev B to observe the mismatch. On a copy of the JSON, update the net using the parsed evidence, rerun against Rev B, then submit the artifact and result with the MCP workflow in skill.md. The test covers configuration-to-net agreement only.
+## Manual isolation check
+
+Open a KiCad candidate with previously imported unconfirmed artwork. Select Gerber. Verify the association prompt and absence of a semantic diff sidebar. Associate the proper artwork to Rev B, then switch to Rev A and open Gerber again. Only the registered target revision should display those layers. Verify the issue card opens its workspace in a large Jira modal.

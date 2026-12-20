@@ -1,7 +1,7 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { sourcesVisible } from './confluence.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { revisionId, hash } from './assurance.mjs';
 
@@ -18,7 +18,7 @@ export async function records(prefix) {
   } while (cursor);
   return rows;
 }
-export async function saveReview(issue, selection, boards, changes, sources, library = []) {
+export async function saveReview(issue, selection, boards, changes, sources, library = [], artworkSlot = null) {
   // Commit the index and the geometry together. A failed import leaves the previous review usable.
   const raw = JSON.stringify(boards),
     encoded = gzipSync(raw).toString('base64'),
@@ -27,6 +27,7 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
     throw Error('Review exceeds the panel budget. Select fewer fabrication layers or a smaller board.');
   // Jira attachments are the durable source for dense boards that exceed a single KVS record.
   const previous = await kvs.get('review:' + issue.id);
+  const boardId = previous?.boardId || (await kvs.get('board-home:' + issue.id))?.id || randomUUID();
   const ids = {};
   const pendingRevisions = new Map();
   let parent = previous?.ids?.b || previous?.ids?.a || null;
@@ -39,7 +40,7 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
     const key = 'revision:' + issue.id + ':' + id;
     if (!pendingRevisions.has(key) && !(await kvs.get(key))) {
       const model = boards[slot];
-      const row = { id, boardId:issue.id, changeOrder:issue.key, parent:parent === id ? null : parent,
+      const row = { id, boardId, changeOrder:issue.key, parent:parent === id ? null : parent,
         source:selection[slot], hashes, name:model.name, importedAt:new Date().toISOString(),
         refs:model.components.map(c=>c.ref), dataTypes:slot === 'art' ? ['geometry'] : ['geometry','pads','nets','bom'],
         analysisStatus:'parsed' };
@@ -47,7 +48,11 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
     }
     if (slot !== 'art') parent = id;
   }
-  const origin = { selection, library, ids };
+  const prior = previous?.fabrication;
+  const fabrication = ids.art && artworkSlot && ids[artworkSlot]
+    ? {boardId,revision:ids[artworkSlot],artifact:ids.art}
+    : prior?.boardId === boardId && prior.artifact === ids.art && [ids.a,ids.b].includes(prior.revision) ? prior : null;
+  const origin = { selection, library, ids, boardId, fabrication };
   const indexedOnly =
     Math.max(encoded.length, sourcePack.length) + Buffer.byteLength(JSON.stringify(origin)) > 230000;
   const active = boards.b || boards.a || boards.art;
@@ -64,6 +69,7 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
   const transaction = kvs.transact();
   for (const [key, row] of pendingRevisions) transaction.set(key,row);
   await transaction
+    .set('board-home:' + issue.id,{id:boardId})
     .set('review:' + issue.id, indexedOnly ? { ...origin, indexedOnly: true } : { ...origin, encoded })
     .set('artwork:' + issue.id, indexedOnly ? { ...origin, indexedOnly: true } : { ...origin, sourcePack })
     .set('project:' + issue.fields.project.id + ':' + issue.id, meta)
@@ -76,7 +82,7 @@ export async function review(issue, originalBytes = false, client) {
   if (!(await sourcesVisible(issue, row.selection, row.library, client))) return { stale: true };
   if (originalBytes || row.indexedOnly) return row;
   return {
-    ids: row.ids,
+    boardId:row.boardId, fabrication:row.fabrication, ids: row.ids,
     selection: row.selection,
     library: row.library || [],
     boards: JSON.parse(gunzipSync(Buffer.from(row.encoded, 'base64')).toString('utf8')),

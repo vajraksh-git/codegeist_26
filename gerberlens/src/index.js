@@ -170,7 +170,7 @@ async function panel(issue, client) {
       },
     );
     stored = {
-      selection: stored.selection,
+      ...stored, indexedOnly:false,
       library: stored.library,
       sourcePack: gzipSync(JSON.stringify(sources)).toString('base64'),
     };
@@ -194,7 +194,8 @@ async function hub(client, project) {
   for (const row of meta) {
     const item = visible.get(String(row.issueId));
     if (!item) continue;
-    if (row.cleared || !(await sourcesVisible(item, row.selection, row.library, client))) continue;
+    if (row.cleared) continue;
+    if (!(await sourcesVisible(item,row.selection,row.library,client))) continue;
     const related = await boardIssues(client, client, item, row.filenames || [row.name], issues);
     const health = mapHealth(
       row.refs.map((ref) => ({ ref })),
@@ -204,7 +205,7 @@ async function hub(client, project) {
     for (const ticket of health.linked) if (ticket.state === 'blocker') blockers.add(ticket.key);
     boards.push({
       issueKey: item.key,
-      name: row.name,
+      name: row.name,boardId:row.boardId,
       components: row.componentCount ?? row.refs.length,
       flags: row.flags,
       openPins: (await pinsFor(row.issueId)).filter((p) => !p.resolved).length,
@@ -212,6 +213,30 @@ async function hub(client, project) {
   }
   return { projectKey: project.key, boards, blockers: blockers.size };
 }
+async function contextBoards(issue,guard,context={}) {
+  const direct = await review(issue,true,guard);
+  if (direct && !direct.cleared) return direct.stale ? [] : [issue];
+  if (filesFor(issue).length) return [];
+  const keys = new Set([issue.fields.parent?.key,...(issue.fields.issuelinks || [])
+    .map(link=>link.inwardIssue?.key || link.outwardIssue?.key)].filter(Boolean));
+  const matches = [];
+  for (const linkedKey of keys) {
+    if (!linkedKey) continue;
+    let linked;
+    try { linked=await issueInfo(guard,linkedKey); } catch(e) { if([403,404].includes(e.status)) continue; throw e; }
+    const accessible=await review(linked,true,guard);
+    if(accessible && !accessible.stale && !accessible.cleared) matches.push(linked);
+  }
+  return matches;
+}
+define('issue-card',async(issue,client,input,context)=>{
+  const boards=await contextBoards(issue,client,context);
+  if(boards.length!==1) return {choices:boards.map(b=>b.key),message:boards.length?'Choose the board for this issue.':'Import Jira attachments or choose a linked Confluence release.'};
+  const source=boards[0], stored=await review(source,true,client);
+  const meta=await kvs.get('project:'+source.fields.project.id+':'+source.id);
+  return {boardKey:source.key,name:meta?.name || source.key,
+    message:stored.ids?'Registered revision '+(stored.ids.b || stored.ids.a || stored.ids.art).slice(0,12):'Existing hardware is ready to register.'};
+});
 function define(name, handle) {
   resolver.define(name, async ({ context, payload }) => {
     try {
@@ -220,7 +245,13 @@ function define(name, handle) {
       if (name === 'hub') return { data: await hub(client, project) };
       const key = context.extension.issue?.key || (project?.id ? payload?.issueKey : null);
       if (!key) throw Error('Open this action from the Jira board review issue.');
-      const issue = await issueInfo(client, key);
+      let issue = await issueInfo(client, key);
+      const target = context.extension.modal?.boardKey || (context.extension.issue?.key && payload?.issueKey);
+      if(target && target !== key) {
+        const options=await contextBoards(issue,client,context);
+        issue=options.find(b=>b.key===target);
+        if(!issue) throw Error('This board is no longer associated with the issue.');
+      }
       if (project && String(project.id) !== String(issue.fields.project.id))
         throw Error('Choose a board review in this project.');
       return { data: await handle(issue, client, payload || {}, context) };
@@ -231,7 +262,8 @@ function define(name, handle) {
 }
 async function releaseReport(issue, guard) {
   const stored = await review(issue, false, guard);
-  if (!stored?.ids) throw Error('Import the board selection to register revision hashes before assessing release.');
+  if (stored?.stale) throw Error('A source is unavailable. Open Import to choose accessible files.');
+  if (!stored?.ids) throw Error('Register the existing revisions to calculate their release status.');
   const boards = stored.boards || (await current(issue, guard)).boards;
   const linked = await boardIssues(guard, guard, issue, [boards.a?.name, boards.b?.name].filter(Boolean));
   const contracts = [];
@@ -257,11 +289,21 @@ async function releaseReport(issue, guard) {
   const result = assess({boardKey:issue.key,boards,ids:stored.ids,contracts,evidence,policy:releasePolicy(issue)});
   const submissions = await records('submission:' + issue.id + ':');
   if (specs.size) result.contextSource = "Caller-visible Jira REST and Confluence REST";
+  result.boardId = stored.boardId;
   result.submissions = submissions.filter(e=>e.revision === result.current &&
     contracts.some(c=>c.id === e.contract && c.version === e.version));
   return result;
 }
 define('release-context', releaseReport);
+define('register-revisions', (issue,client)=>editReview(issue,client,async()=>{
+  const stored = await review(issue,true,client);
+  if (!stored?.selection || stored.stale) throw Error('Open Import and select accessible source files.');
+  if (!stored.ids || !stored.boardId) {
+    const imported = await importAttachments(client,[...filesFor(issue),...(stored.library || [])],stored.selection);
+    await saveReview(issue,imported.selection,imported.boards,differences(imported.boards),imported.sources,stored.library);
+  }
+  return releaseReport(issue,client);
+}));
 define('reviewer-teams', async (issue, client, input, context) => {
   if (!context.accountId) throw Error('A signed-in reviewer is required.');
   const response = await client.requestTeamworkGraph(
@@ -354,7 +396,7 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
           'A loaded source is unavailable. Clear the review or select replacement revisions first.',
         );
       const current = previous?.selection || {};
-      const { expectedSelection, ...requested } = input;
+      const { expectedSelection, artworkSlot, ...requested } = input;
       if (expectedSelection && JSON.stringify(expectedSelection) !== JSON.stringify(current))
         throw Error('The review changed. Reopen Import to see the current selection.');
       let library = previous?.library || [],
@@ -396,6 +438,7 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
         differences(result.boards),
         result.sources,
         library,
+        name === "sample" ? "b" : ["a","b"].includes(artworkSlot) ? artworkSlot : null,
       );
       return panel(await issueInfo(client, issue.key), client);
     }),
@@ -423,7 +466,22 @@ async function action(name, input, context) {
     const guard = permissionClient(context),
       client = actionClient();
     const key = input.issueKey || input.context?.jira?.issueKey;
-    const visible = await issueInfo(guard, key);
+    let visible = await issueInfo(guard, key);
+    if (['release','summary','health','diff'].includes(name) && !(await kvs.get('review:'+visible.id)) && !filesFor(visible).length) {
+      const choices = await contextBoards(visible,guard,context);
+      if(choices.length>1) return {code:'CHOOSE_BOARD',issueKey:key,choices:choices.map(b=>b.key),error:'Choose a board review issue to continue.'};
+      if(choices.length===1) visible=choices[0];
+      else if(name==='release') {
+        const {pages}=await listSources(visible,guard,{},context);
+        const sources=[];
+        for(const page of pages.slice(0,8)){
+          const {files}=await pageHardware(guard,page.id);
+          sources.push({pageId:page.id,title:page.title,files:files.map(f=>f.name)});
+        }
+        return {schemaVersion:1,issueKey:key,state:'Insufficient evidence',sources,
+          next:sources.length?'Open Import in this issue, choose Confluence, then confirm the revisions from a listed page.':'Attach hardware or link a release specification to this issue.'};
+      }
+    }
     const issue = await issueInfo(client, visible.key);
     issue.fields.attachment = visible.fields.attachment;
     if (input.projectKey && issue.fields.project.key.toUpperCase() !== String(input.projectKey).toUpperCase())
