@@ -132,13 +132,16 @@ async function newTask(issue, client, guard, input, boards) {
         client,
         guard,
         issue,
-        { summary, description, componentRef: c.ref, operation: key },
+        { summary, description:description+'\nBoard '+identity.boardId+'\nBaseline '+identity.a+'\nCandidate '+identity.b, componentRef: c.ref, operation: key },
         differences(boards),
         markSubmitted,
       ),
     () => recoverTask(client, issue, key),
   );
   if(pin) await kvs.set(taskKey(issue.id,'pin-'+pin.number),result);
+  await kvs.set('review-work:'+issue.id+':'+hash(JSON.stringify(identity))+':'+hash(JSON.stringify([result.key,c.ref])),
+    {...result,refs:[c.ref],changes:differences(boards).filter(d=>d.ref===c.ref)});
+
   return result;
 }
 async function recoverTask(client, issue, key) {
@@ -369,7 +372,8 @@ define('verify-interface', async (issue, client, input, context) => {
 });
 async function reviewTasks(issue,client,identity) {
   if (!identity?.boardId) return [];
-  const rows = await records('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':');
+  const suffix=issue.id+':'+hash(JSON.stringify(identity))+':';
+  const rows = [...await records('review-group:'+suffix),...await records('review-work:'+suffix)];
   const result = [];
   for (const row of rows) {
     try {
@@ -377,11 +381,34 @@ async function reviewTasks(issue,client,identity) {
       result.push({...row,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done'});
     } catch(e) {
       if (![403,404].includes(e.status)) throw e;
-      result.push({department:row.department,status:'Unavailable',done:false});
+      result.push({department:row.department,refs:row.refs,status:'Unavailable',done:false});
     }
   }
   return result;
 }
+define('link-review-work', (issue,client,input)=>editReview(issue,client,async()=>{
+  if(!input.expectedComparison) throw Error('Refresh the comparison first.');
+  const identity=await comparisonIdentity(issue,input);
+  const {boards}=await current(issue,client);
+  const ref=String(input.componentRef || '');
+  const changes=differences(boards).filter(c=>c.ref===ref);
+  if(!changes.length) component(boards,ref);
+  const target=await issueInfo(client,input.targetKey);
+  if(target.id===issue.id) throw Error('Choose a different Jira issue.');
+  await requirePermission(client,issue.key,['LINK_ISSUES']);
+  const {issueLinkTypes}=await json(client,route`/rest/api/3/issueLinkType`);
+  const type=issueLinkTypes.find(t=>/^relates$/i.test(t.name)) || issueLinkTypes[0];
+  if(!type) throw Error('No Jira issue link type is available.');
+  const key='review-work:'+issue.id+':'+hash(JSON.stringify(identity))+':'+hash(JSON.stringify([target.key,ref]));
+  if(await kvs.get(key)) return {key:target.key};
+  // Jira treats repeated identical links as successful. Keep the exact evidence in Forge
+  // rather than copying potentially restricted source data into another issue.
+  const response=await client.requestJira(route`/rest/api/3/issueLink`,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({type:{name:type.name},outwardIssue:{key:issue.key},inwardIssue:{key:target.key}})});
+  if(!response.ok) throw Error('Jira could not link the issues ('+response.status+').');
+  await kvs.set(key,{key:target.key,refs:[ref],changes});
+  return {key:target.key};
+}));
 define('create-review-tasks', (issue,client,input)=>editReview(issue,client,async()=>{
   if (!input.expectedComparison) throw Error('Refresh the comparison before creating tasks.');
   const identity = await comparisonIdentity(issue,input);

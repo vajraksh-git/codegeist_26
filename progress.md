@@ -142,3 +142,7 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - Implemented review summary, progress, Changes/Review tasks switch, searchable Jira picker, missing-group creation, compact list, 40/60 wide layout and stacked narrow layout. Removed redundant background polling. Status and comment refresh uses permission-checked project metadata; compact list avoids heavy geometry and old aggregate scans.
 - Local fixture estimates: 26,189 to 1,802 direct KVS bytes for one live + pins pair, excluding queries and billing overhead. MotorCtrl local pair produces eight actual changes, PowerCtrl produces four.
 - 38 Node tests, production build, responsive Playwright checks and Forge lint passed. Simulated dark theme and Rovo width changes locally. External MCP, actual billing and installed modal verification remain pending. No deployment or new permissions.
+
+## Clean product implementation
+- Branch gerberlens-clean-ui from pushed checkpoint e27263e. Replaced accumulated frontend/CSS with consistent comparison workspace, objective categories, explicit create/link Jira work, focus control and stable camera selection. Existing backend departmental tasks remain accessible. No new scopes; A/B registry retained.
+- 39 Node tests passed, local browser smoke passed both real fixture pairs, responsive light/dark, camera and zero control-induced calls. Build and lint passed. Actual live Rovo/MCP and Jira link behavior remain to be verified.

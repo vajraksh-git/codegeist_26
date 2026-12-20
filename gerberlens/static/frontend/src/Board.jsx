@@ -116,14 +116,16 @@ function artwork(ctx, b, toggles, scale) {
     }
   }
 }
-function components(ctx, b, toggles, health, selected, changes, scale) {
+function components(ctx, b, toggles, health, selected, changes, scale, focusChanges) {
   for (const c of b.components) {
     const [x, y, u, v] = extent(c),
       state = health?.byRef?.[c.ref]?.state,
       hit = selected === c.ref;
     const color = toggles.health && state ? statusColors[state] : null;
     const diffColor = diffColors[changes?.get(c.ref)];
-    const accent = diffColor || (hit ? '#ffffff' : color);
+    const accent = hit ? '#ffffff' : diffColor || (hit ? '#ffffff' : color);
+    ctx.save();
+    if(focusChanges && !diffColor && !hit) ctx.globalAlpha=0.28;
     if (accent) {
       ctx.fillStyle = accent + '35';
       ctx.strokeStyle = accent;
@@ -167,7 +169,7 @@ function components(ctx, b, toggles, health, selected, changes, scale) {
       }
       ctx.restore();
     }
-    if (toggles['F.SilkS'] || hit || color) {
+    if (toggles['F.SilkS'] || hit || color || diffColor) {
       const fs = Math.min(2, Math.max(1, 10 / scale));
       ctx.font = '600 ' + fs + 'px monospace';
       ctx.textAlign = 'center';
@@ -175,6 +177,7 @@ function components(ctx, b, toggles, health, selected, changes, scale) {
       ctx.fillStyle = accent || '#f8fafc';
       ctx.fillText(c.ref, (x + u) / 2, y - 0.58);
     }
+    ctx.restore();
   }
 }
 function draw(ctx, props, t, rect) {
@@ -203,7 +206,10 @@ function draw(ctx, props, t, rect) {
       if (visible(layer.layer, toggles)) drawGerber(ctx, layer, colors[sourceLayer(layer.layer)]);
   } else {
     substrate(ctx, board, props.mask);
+    ctx.save();
+    if(old && props.focusChanges)ctx.globalAlpha=0.32;
     artwork(ctx, board, toggles, scale);
+    ctx.restore();
     if (old) {
       ctx.save();
       ctx.strokeStyle = diffColors.moved;
@@ -232,7 +238,7 @@ function draw(ctx, props, t, rect) {
         }
       ctx.restore();
     }
-    components(ctx, board, toggles, health, selected, changed, scale);
+    components(ctx, board, toggles, health, selected, changed, scale,old && props.focusChanges);
     const counts = new Map();
     for (const p of pins.filter((p) => !p.resolved)) {
       const c = board.components.find((c) => c.ref === p.componentRef);
@@ -262,7 +268,7 @@ export default function Board(props) {
     [t, setT] = useState({ x: 0, y: 0, zoom: 1 }),
     [size, setSize] = useState(null),
     [hover, setHover] = useState(null),
-    [mask, setMask] = useState('Green');
+    [mask] = useState('Green');
   const fit = () => {
     setHover(null);
     setT({ x: 0, y: 0, zoom: 1 });
@@ -289,62 +295,23 @@ export default function Board(props) {
     return () => {observer.disconnect();cancelAnimationFrame(frame);};
 
   }, []);
-  const pingStart = useRef(-Infinity);
   useEffect(() => {
-    const part = props.board?.components.find((c) => c.ref === props.focus?.ref);
-    if (!part || !size) return;
-    const bounds = props.old
-      ? props.board.bounds.map((v, i) =>
-          i < 2 ? Math.min(v, props.old.bounds[i]) : Math.max(v, props.old.bounds[i]),
-        )
-      : props.board.bounds;
-    const [x, y, u, v] = bounds;
-    const scale = Math.min((size.width - 64) / Math.max(u - x, 2), (size.height - 70) / Math.max(v - y, 2));
-    pingStart.current = -Infinity;
-    setT((prev) => ({
-      zoom: prev.zoom,
-      x: ((x + u) / 2 - part.x) * scale * prev.zoom,
-      y: ((y + v) / 2 - part.y) * scale * prev.zoom,
-    }));
-  }, [props.focus, props.board, props.old, size]);
+    const part = props.board?.components.find(c=>c.ref===props.focus?.ref);
+    if(!part || !camera.current || !size) return;
+    const {dx,dy,scale}=camera.current;
+    setT(prev=>({...prev,x:prev.x+size.width/2-(dx+part.x*scale),y:prev.y+size.height/2-(dy+part.y*scale)}));
+  }, [props.focus]);
   useEffect(() => {
     if (!size || !canvas.current || !props.board) return;
     const el = canvas.current,
       dpr = window.devicePixelRatio || 1;
     let frame;
-    function paint(now) {
+    function paint() {
       if (el.width !== Math.round(size.width * dpr)) el.width = Math.round(size.width * dpr);
       if (el.height !== Math.round(size.height * dpr)) el.height = Math.round(size.height * dpr);
       const ctx = el.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       camera.current = draw(ctx, { ...props, mask }, t, size);
-      const progress = (now - pingStart.current) / 1400;
-      const part = props.board.components.find((c) => c.ref === props.selected);
-      if (part && progress >= 0 && progress < 1) {
-        const { dx, dy, scale } = camera.current;
-        const x = dx + part.x * scale,
-          y = dy + part.y * scale;
-        const [l, top, r, b] = extent(part);
-        ctx.save();
-        ctx.fillStyle = 'rgba(6,10,16,' + 0.28 * (1 - progress) + ')';
-        ctx.beginPath();
-        ctx.rect(0, 0, size.width, size.height);
-        ctx.rect(dx + l * scale - 3, dy + top * scale - 3, (r - l) * scale + 6, (b - top) * scale + 6);
-        ctx.fill('evenodd');
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(dx + l * scale - 3, dy + top * scale - 3, (r - l) * scale + 6, (b - top) * scale + 6);
-        for (const delay of [0, 0.22]) {
-          const phase = (progress - delay) / (1 - delay);
-          if (phase < 0) continue;
-          ctx.strokeStyle = 'rgba(255,94,86,' + (1 - phase) + ')';
-          ctx.beginPath();
-          ctx.arc(x, y, 7 + 44 * phase, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.restore();
-        frame = requestAnimationFrame(paint);
-      }
     }
     frame = requestAnimationFrame(paint);
     return () => cancelAnimationFrame(frame);
@@ -380,6 +347,7 @@ export default function Board(props) {
     <div className="stage">
       <canvas
         ref={canvas}
+        data-camera={JSON.stringify(t)}
         aria-label="Interactive PCB artwork. Use the component selector for keyboard inspection."
         onPointerDown={(e) => {
           setHover(null);

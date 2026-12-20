@@ -79,3 +79,17 @@ test('compact list does not retrieve full source records and retains review iden
   assert.equal(list.boards[0].boardId,imported.boardId);
   assert.ok(storageReads.every(r=>!r.key.startsWith('review:')&&!r.key.startsWith('artwork:')));
 });
+
+test('link existing Jira work records exact revision evidence and rejects stale writes',async()=>{
+  reset();
+  const {calls}=await import('./forge-fixture.mjs');
+  const imported=(await panel('sample')).data;
+  const expectedComparison={boardId:imported.boardId,a:imported.ids.a,b:imported.ids.b};
+  const payload={expectedComparison,componentRef:'U1',targetKey:'HW-2'};
+  assert.equal((await panel('link-review-work',payload)).data.key,'HW-2');
+  assert.equal((await panel('link-review-work',payload)).data.key,'HW-2');
+  assert.equal(calls.filter(([,p])=>p.endsWith('/issueLink')).length,1);
+  const live=(await panel('live',{expectedComparison})).data;
+  assert.ok(live.reviewTasks.some(t=>t.key==='HW-2' && t.changes.some(c=>c.before==='PA2'&&c.after==='PA5')));
+  assert.match((await panel('link-review-work',{...payload,expectedComparison:{...expectedComparison,b:'stale'}})).error,/comparison changed/);
+});

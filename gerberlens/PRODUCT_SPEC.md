@@ -1,3 +1,2 @@
-# Hardware revision reviews
-
-The primary workflow is selecting a Jira-backed hardware review, importing baseline and candidate PCB files, inspecting supported deterministic changes, and creating and tracking departmental Jira review tasks. The PCB is supporting evidence. Revision-specific group task identity binds the board UUID and both source hashes. The project page lists accessible reviews; the issue card opens the shared workspace. Existing release assurance records and tools are retained for compatibility.
+# Hardware comparison
+GerberLens helps Jira collaborators inspect actual PCB revision changes and connect them to their existing engineering work. The board library opens one comparison workspace with objective change categories, a searchable change list, actual PCB geometry and contextual component details. The user explicitly chooses to create or link Jira work. The revision pair and source hashes define provenance. Rovo explains detected facts, actual Jira or Confluence facts and possible relationships requiring human investigation. Historic review records and existing agent/tool keys remain available.

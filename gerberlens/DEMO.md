@@ -1,10 +1,10 @@
-# Hardware review demo
-1. Open Hardware Reviews in a Jira project.
-2. Choose New review and an existing Jira issue; import the sample pair.
-3. Inspect actual before/after changes and focus U1 or J1 on the board.
-4. Filter by suggested department. Open Create review tasks, choose groups and confirm.
-5. Open the returned Jira tasks and update their statuses in Jira. Refresh the review.
-6. Switch to Gerber to inspect associated fabrication, or open the same workspace from the issue panel.
-7. Ask Rovo for hardware changes and remaining review work. External MCP clients can use the existing tools described in skill.md.
+# Hardware comparison demo
+1. Open Hardware Reviews and choose New comparison with a specific Jira issue.
+2. Import baseline and candidate or use the bundled PowerCtrl samples.
+3. Search U1 and inspect its exact pad net change. Select J1 and observe that selection retains camera position.
+4. Toggle Focus changes, zoom and locate the selected component. Inspect technical details if needed.
+5. Use Create or link Jira work to attach a real issue to the selected component and revision pair. Refresh work for its status.
+6. Ask Rovo to distinguish observed changes from relevant existing Jira facts and suggested investigations.
+7. Use Viewer options for fabrication or layers. The same workspace opens from the issue panel.
 
-The fixtures contain fictional hardware requirements. The primary workflow requires no JSON configuration.
+The active comparison supports two selected revisions. Existing historical records remain stored. External MCP clients use the existing tools in skill.md.

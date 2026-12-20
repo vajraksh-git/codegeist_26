@@ -137,6 +137,8 @@ function client(actor) {
           { object: { url: 'https://other.invalid/wiki/spaces/HW/pages/72/Other' } },
         ]);
       if (endpoint === 'issue/HW-1') return allow ? reply(issue) : reply({}, 404);
+      if (endpoint === 'issue/HW-2') return allow ? reply(visibleBug) : reply({},404);
+      if (endpoint === 'issueLink') return new Response(null,{status:201});
       const task = tasks.find(t=>endpoint==='issue/'+t.key);
       if(task) return allow ? reply({...task,fields:{...task.fields,status:{name:'To Do',statusCategory:{key:'new'}}}}) : reply({},404);
       if (endpoint === 'mypermissions')
