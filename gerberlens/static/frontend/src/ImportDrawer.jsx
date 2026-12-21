@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ACCEPT, PCB_FILE } from '../../../src/pcb/uploads.mjs';
 import { fileLabel } from '../../../src/pcb/layers.mjs';
 
-function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
+function FileChoices({ files, current, library, kind, pageId, onApply, busy, newBoard=false }) {
   const [active] = useState(() => ({ ...current }));
-  const existing = [active.art || []].flat();
+  const existing = newBoard?[]:[active.art || []].flat();
   const scope = kind === 'Jira' ? (id) => !id.startsWith('cf:') : (id) => id.startsWith('cf:' + pageId + ':');
   const inScope = existing.filter(scope),
     elsewhere = existing.filter((id) => !scope(id));
@@ -17,7 +17,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
   ];
   const boards = choices.filter((f) => PCB_FILE.test(f.name));
   const artwork = files.filter((f) => !PCB_FILE.test(f.name));
-  const [slots, setSlots] = useState({ a: active.a || '', b: active.b || '' });
+  const [slots, setSlots] = useState({ a: newBoard?'':active.a || '', b: newBoard?'':active.b || '' });
   const [artworkSlot,setArtworkSlot] = useState('');
   const [confirmPair,setConfirmPair] = useState(false);
   const oldIds = new Set(inScope.map((id) => currentFile(id)?.attachmentId || id));
@@ -35,13 +35,13 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
   const all = artwork.length > 0 && artwork.every((f) => selected.includes(f.id));
   const apply = () => {
     if (kind === 'Jira')
-      return onApply('import', { expectedSelection: active, artworkSlot, confirmPair, ...slots, art: [...elsewhere, ...selected] });
-    const input = { pageId, artworkSlot, confirmPair, expectedSelection: active, gerberAttachmentIds: selected };
+      return onApply('import', { expectedSelection: active, artworkSlot, confirmPair,confirmSameBoard:confirmPair,newBoard,...slots, art: [...elsewhere, ...selected] });
+    const input = { pageId, artworkSlot, confirmPair,confirmSameBoard:confirmPair,newBoard, expectedSelection: active, gerberAttachmentIds: selected };
     for (const [slot, key] of [
       ['a', 'revAAttachmentId'],
       ['b', 'revBAttachmentId'],
     ]) {
-      if (slots[slot] !== (active[slot] || '')) input[key] = slots[slot] || '';
+      if (newBoard || slots[slot] !== (active[slot] || '')) input[key] = slots[slot] || '';
     }
     return onApply('importFromConfluence', input);
   };
@@ -52,9 +52,9 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
         <div className="revision-pair">
           {['a', 'b'].map((slot) => (
             <label key={slot}>
-              {'Rev ' + slot.toUpperCase() + ' (.kicad_pcb)'}
+              {slot==='a'?'Baseline revision (.kicad_pcb)':'Candidate revision (.kicad_pcb)'}
               <select
-                aria-label={'Rev ' + slot.toUpperCase() + ' (.kicad_pcb)'}
+                aria-label={slot==='a'?'Baseline revision (.kicad_pcb)':'Candidate revision (.kicad_pcb)'}
                 value={slots[slot]}
                 onChange={(e) => setSlots({ ...slots, [slot]: e.target.value })}
               >
@@ -107,7 +107,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
           <option value="">Keep existing association</option>
           {['a','b'].filter(slot=>slots[slot]).map(slot=><option key={slot} value={slot}>Rev {slot.toUpperCase()} · {currentFile(slots[slot])?.name || slots[slot]}</option>)}
         </select></label>}
-      {slots.a && slots.b && <label><input type="checkbox" checked={confirmPair} onChange={e=>setConfirmPair(e.target.checked)}/> I confirm these files are revisions of the same design</label>}
+      {(slots.a || slots.b) && <label><input type="checkbox" checked={confirmPair} onChange={e=>setConfirmPair(e.target.checked)}/> I confirm these files belong to the selected board design</label>}
       <button
         className="primary"
         disabled={
@@ -122,7 +122,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy }) {
     </>
   );
 }
-function Library({ data, call, onApply, busy }) {
+function Library({ data, call, onApply, busy,newBoard }) {
   const [query, setQuery] = useState(''),
     [search, setSearch] = useState(''),
     [pages, setPages] = useState(null),
@@ -246,13 +246,16 @@ function Library({ data, call, onApply, busy }) {
           kind="Confluence"
           pageId={pageId}
           onApply={onApply}
-          busy={busy}
+          busy={busy} newBoard={newBoard}
         />
       )}
     </>
   );
 }
 export default function ImportDrawer({ data, close, call, onApply, busy, error }) {
+  const [newBoard,setNewBoard]=useState(false),[confirmUpload,setConfirmUpload]=useState(false);
+  const [revisionSlots,setRevisionSlots]=useState({a:data.ids?.a||'',b:data.ids?.b||''});
+  const [confirmSaved,setConfirmSaved]=useState(false);
   const [tab, setTab] = useState('Jira'),
     [drag, setDrag] = useState(false);
   const dialog = useRef(null),
@@ -263,7 +266,7 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error }
     return () => el.close();
   }, []);
   const upload = (files) => {
-    if (!busy && files.length) onApply('upload', Array.from(files));
+    if (!busy && files.length) onApply('upload', {files:Array.from(files),newBoard,confirmSameBoard:confirmUpload});
   };
   return (
     <dialog
@@ -281,6 +284,10 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error }
           ×
         </button>
       </div>
+      {data.comparisons?.length>0&&<details><summary>Saved comparisons ({data.comparisons.length})</summary>
+        {data.comparisons.map(row=><p key={row.comparisonId}><button disabled={busy||!row.available} onClick={()=>onApply('select-comparison',{comparisonId:row.comparisonId})}>{row.available?(row.filenames?.join(' → ')||row.name||'Fabrication'):'Unavailable source'}</button></p>)}</details>}
+      {data.revisions?.length>0&&<details><summary>Open or compare registered revisions</summary><div className="revision-pair">{['a','b'].map(slot=><label key={slot}>{slot==='a'?'Baseline':'Candidate'}<select aria-label={slot==='a'?'Saved baseline revision':'Saved candidate revision'} value={revisionSlots[slot]} onChange={e=>setRevisionSlots({...revisionSlots,[slot]:e.target.value})}><option value="">None</option>{data.revisions.map(row=><option key={row.id} value={row.id} disabled={!row.available}>{row.name||'Unavailable revision'} · {row.id.slice(0,8)}</option>)}</select></label>)}</div>{data.revisions.some(row=>row.legacy&&[revisionSlots.a,revisionSlots.b].includes(row.id))&&revisionSlots.a&&revisionSlots.b&&<label><input type="checkbox" checked={confirmSaved} onChange={e=>setConfirmSaved(e.target.checked)}/> These older revisions belong to the same design</label>}<button disabled={busy||(!revisionSlots.a&&!revisionSlots.b)||revisionSlots.a&&revisionSlots.a===revisionSlots.b} onClick={()=>onApply('select-revisions',{...revisionSlots,confirmSameBoard:confirmSaved})}>Open selection</button></details>}
+      {(data.boardId||data.comparisons?.length>0)&&<label><input type="checkbox" checked={newBoard} disabled={busy} onChange={e=>setNewBoard(e.target.checked)}/> Create new board (different design)</label>}
       <div className="source-tabs" role="tablist" aria-label="Hardware source">
         {['Jira', 'Confluence', 'Upload'].map((name, i, all) => (
           <button
@@ -308,7 +315,7 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error }
       <div id="import-source" role="tabpanel" aria-labelledby={'tab-' + tab}>
         {tab === 'Jira' ? (
           <FileChoices
-            kind="Jira"
+            key={String(newBoard)} kind="Jira" newBoard={newBoard}
             files={data.files}
             library={data.library || []}
             current={data.selection}
@@ -316,7 +323,7 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error }
             busy={busy}
           />
         ) : tab === 'Confluence' ? (
-          <Library data={data} call={call} onApply={onApply} busy={busy} />
+          <Library key={String(newBoard)} data={data} call={call} onApply={onApply} busy={busy} newBoard={newBoard} />
         ) : (
           <>
             <input
@@ -348,7 +355,7 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error }
             >
               Drop files here or browse
             </button>
-            <small>KiCad revisions, Gerber layers, drill files or a ZIP · 3.5 MB per file</small>
+            <small>KiCad revisions, Gerber layers, drill files or a ZIP · 3.5 MB per file</small>{data.boardId&&!newBoard&&<label><input type="checkbox" checked={confirmUpload} onChange={e=>setConfirmUpload(e.target.checked)}/> New revision belongs to this board</label>}
           </>
         )}
       </div>
@@ -359,7 +366,7 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error }
       )}
       {busy && <p role="status">{String(busy).length > 16 ? busy : 'Saving review…'}</p>}
       <footer>
-        <button className="quiet" onClick={() => onApply('sample')} disabled={busy}>
+        <button className="quiet" onClick={() => onApply('sample',{newBoard})} disabled={busy}>
           No KiCad file handy? Load sample Rev A &amp; Rev B
         </button>
         {(data.selection || data.stale) && (

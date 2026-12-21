@@ -18,7 +18,7 @@ export function requirement(issue, boardKey) {
   return { id: issue.key, ref: r.ref, type: r.type, expected: r.expected, tolerance: r.tolerance,
     pin: r.pin, owner: r.owner, requirement: issue.fields.summary, version: hash(JSON.stringify([r,issue.fields.summary])) };
 }
-function observed(board, r) {
+export function observed(board, r) {
   if (board?.format !== 'kicad') return null;
   if (r.type === 'dimensions' && board.graphics.some(g => g.layer === 'Edge.Cuts')) {
     const [x,y,u,v] = board.bounds;
@@ -42,6 +42,7 @@ function compare(r, actual) {
   const delta = actual.map((v,i) => v-r.expected[i]);
   return (r.type === 'dimensions' ? Math.max(...delta.map(Math.abs)) : Math.hypot(...delta)) <= r.tolerance + 1e-9;
 }
+// Legacy assessment algorithm retained for historical test/reference; no application resolver or action calls it.
 export function assess({boardKey, boards, ids, contracts, evidence, policy = null}) {
   const target = boards.b || boards.a || boards.art;
   const current = ids.b || ids.a || ids.art;

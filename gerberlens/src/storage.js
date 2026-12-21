@@ -18,7 +18,47 @@ export async function records(prefix) {
   } while (cursor);
   return rows;
 }
-export async function saveReview(issue, selection, boards, changes, sources, library = [], artworkSlot = null) {
+// The ordered pair is deliberately shared with the existing task-key format.
+export function comparisonOf(row) {
+  if (!row?.boardId || !row.ids || row.cleared) return null;
+  return {boardId:row.boardId,a:row.ids.a || null,b:row.ids.b || null,
+    ...(!row.ids.a && !row.ids.b && row.ids.art ? {art:row.ids.art} : {})};
+}
+export const sameComparison = (a,b) => !!a && !!b && a.boardId===b.boardId &&
+  (a.a||null)===(b.a||null) && (a.b||null)===(b.b||null) && (a.art||null)===(b.art||null);
+export const comparisonId = identity => hash(JSON.stringify(identity));
+export const comparisonKey = (issue,identity) => 'comparison:'+issue.id+':'+comparisonId(identity);
+export function sourceIds(sources) {
+  return Object.fromEntries(Object.entries(sources).map(([slot,source])=>{
+    const hashes=[source].flat().map(revisionId);
+    return [slot,hashes.length===1?hashes[0]:hash(JSON.stringify(hashes))];
+  }));
+}
+export async function rememberComparison(transaction,issue,row) {
+  const identity=comparisonOf(row);
+  if (!identity) return;
+  const key=comparisonKey(issue,identity);
+  if (await kvs.get(key)) return;
+  // Keep only source metadata. Historical geometry is rebuilt from the original immutable bytes.
+  const {encoded,sourcePack,...metadata}=row;
+  transaction.set(key,{...metadata,comparison:identity,comparisonId:comparisonId(identity),savedAt:new Date().toISOString()});
+}
+export async function historyFor(issue,client,active) {
+  const rows=await records('comparison:'+issue.id+':');
+  const identity=comparisonOf(active);
+  if(identity && !rows.some(row=>sameComparison(row.comparison,identity)))
+    rows.push({...active,comparison:identity,comparisonId:comparisonId(identity)});
+  const comparisons=await Promise.all(rows.map(async row=>{
+    const available=await sourcesVisible(issue,row.selection,row.library,client);
+    return {comparisonId:row.comparisonId,available,
+      ...(available?{comparison:row.comparison,name:row.name,filenames:row.filenames}:{}),savedAt:row.savedAt};
+  }));
+  return comparisons.sort((a,b)=>(b.savedAt||'').localeCompare(a.savedAt||''));
+}
+export async function revisionsFor(issue,boardId) {
+  return (await records('revision:'+issue.id+':')).filter(row=>row.boardId===boardId && row.dataTypes?.includes('nets'));
+}
+export async function saveReview(issue, selection, boards, changes, sources, library = [], artworkSlot = null, options = {}) {
   // Commit the index and the geometry together. A failed import leaves the previous review usable.
   const raw = JSON.stringify(boards),
     encoded = gzipSync(raw).toString('base64'),
@@ -27,28 +67,32 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
     throw Error('Review exceeds the panel budget. Select fewer fabrication layers or a smaller board.');
   // Jira attachments are the durable source for dense boards that exceed a single KVS record.
   const previous = await kvs.get('review:' + issue.id);
-  const boardId = previous?.boardId || (await kvs.get('board-home:' + issue.id))?.id || randomUUID();
-  const ids = {};
+  const home=await kvs.get('board-home:'+issue.id);
+  const boardId=options.boardId || (options.newBoard ? randomUUID() : previous?.boardId || home?.id || randomUUID());
+  const ids=sourceIds(sources);
+  if(options.expectedIds && JSON.stringify(ids)!==JSON.stringify(options.expectedIds))
+    throw Error('The historical source bytes changed. The saved comparison cannot be opened.');
   const pendingRevisions = new Map();
-  let parent = previous?.ids?.b || previous?.ids?.a || null;
+  let parent=null;
   for (const slot of ['a','b','art']) {
     if (!boards[slot]) continue;
     const files = [sources[slot]].flat();
     const hashes = files.map(revisionId);
-    const id = hashes.length === 1 ? hashes[0] : hash(JSON.stringify(hashes));
-    ids[slot] = id;
-    const key = 'revision:' + issue.id + ':' + id;
-    if (!pendingRevisions.has(key) && !(await kvs.get(key))) {
+    const id=ids[slot];
+    const baseKey='revision:'+issue.id+':'+id;
+    const existing=await kvs.get(baseKey);
+    const key=existing && existing.boardId!==boardId ? baseKey+':'+boardId : baseKey;
+    if (!pendingRevisions.has(key) && !(key===baseKey?existing:await kvs.get(key))) {
       const model = boards[slot];
       const row = { id, boardId, changeOrder:issue.key, parent:parent === id ? null : parent,
-        source:selection[slot], hashes, name:model.name, importedAt:new Date().toISOString(),
-        refs:model.components.map(c=>c.ref), dataTypes:slot === 'art' ? ['geometry'] : ['geometry','pads','nets','bom'],
+        source:selection[slot], library:library.filter(file=>[selection[slot]].flat().includes(file.id)), hashes, name:model.name, importedAt:new Date().toISOString(),
+        registrationVersion:2, refs:model.components.map(c=>c.ref), dataTypes:slot === 'art' ? ['geometry'] : ['geometry','pads','nets','bom'],
         analysisStatus:'parsed' };
       pendingRevisions.set(key,row);
     }
     if (slot !== 'art') parent = id;
   }
-  const prior = previous?.fabrication;
+  const prior = options.fabrication || previous?.fabrication;
   const fabrication = ids.art && artworkSlot && ids[artworkSlot]
     ? {boardId,revision:ids[artworkSlot],artifact:ids.art}
     : prior?.boardId === boardId && prior.artifact === ids.art && [ids.a,ids.b].includes(prior.revision) ? prior : null;
@@ -68,6 +112,9 @@ export async function saveReview(issue, selection, boards, changes, sources, lib
     departments:[...new Set(changes.map(c=>c.type))],
   };
   const transaction = kvs.transact();
+  const previousMeta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  await rememberComparison(transaction,issue,previousMeta);
+  if(!sameComparison(comparisonOf(previousMeta),comparisonOf(meta))) await rememberComparison(transaction,issue,meta);
   for (const [key, row] of pendingRevisions) transaction.set(key,row);
   await transaction
     .set('board-home:' + issue.id,{id:boardId})

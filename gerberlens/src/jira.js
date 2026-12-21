@@ -185,16 +185,16 @@ export function projectIssues(client, guard, projectId, includeAttachments = fal
     includeAttachments ? [...healthFields, 'attachment'] : healthFields,
   );
 }
+export function relatedIssues(client,guard,issue) {
+  const key=issue.key;
+  return visibleIssues(client,guard,'parent = '+key+' OR issue in linkedIssues("'+key+'") ORDER BY key',healthFields);
+}
+// Legacy discovery helper for historical tests only. Runtime activity uses relatedIssues and explicit associations.
 export async function boardIssues(client, guard, issue, filenames, projectRows) {
   // Both routes use caller-visible Jira results. Direct links can cross project boundaries.
   const key = issue.key;
   const [related, candidates] = await Promise.all([
-    visibleIssues(
-      client,
-      guard,
-      'parent = ' + key + ' OR issue in linkedIssues("' + key + '") ORDER BY key',
-      healthFields,
-    ),
+    relatedIssues(client,guard,issue),
     projectRows ?? projectIssues(client, guard, issue.fields.project.id),
   ]);
   const identifiers = [key, ...filenames].map((name) => name.toLowerCase());

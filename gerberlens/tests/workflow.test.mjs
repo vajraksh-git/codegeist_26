@@ -39,7 +39,7 @@ test('all agent reads enforce visibility and map only caller-visible issue IDs',
   assert.equal(summary.componentCount, 19);
   assert.equal(diff.changes.length, 4);
   assert.deepEqual(
-    health.linked.map((i) => i.key),
+    health.generalJiraWork.map((i) => i.key),
     ['HW-2'],
   );
   assert.ok(calls.some(([actor, path]) => actor === 'app' && path.includes('search/jql')));
@@ -96,7 +96,7 @@ test('concurrent spatial pins, safe subtask creation, repeat clicks, resolution 
   const hub = await panel('hub', {}, true);
   assert.equal(hub.data.boards[0].openPins, 1);
   assert.equal(hub.data.boards[0].components, 19);
-  assert.equal(hub.data.blockers, 1);
+  assert.equal(hub.data.blockers,undefined);
 });
 test('task fallback handles both a missing type and a rejected parent, atomically linking the ECO', async () => {
   const input = {

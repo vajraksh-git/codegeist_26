@@ -133,8 +133,9 @@ test('single attached board supports summary and caller-visible health before an
     assert.equal(s.componentCount, 19);
     assert.equal(s.bom.find((row) => row.refs.includes('R14')).value, '4.7k');
     const h = await api.health(base, ctx);
-    assert.equal(h.affected[0].ref, 'U1');
-    assert.equal(h.blockers, 1);
+    assert.equal(h.affected.length,0);
+    assert.equal(h.generalJiraWork[0].key,'HW-2');
+    assert.equal(h.blockers,undefined);
     assert.equal((await api.diff(base, ctx)).code, 'TWO_REVISIONS_REQUIRED');
   }
   assert.equal((await api.pin(base, ctx)).componentRef, 'U1');

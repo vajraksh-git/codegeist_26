@@ -5,7 +5,7 @@ import { stageChunk, finishUpload } from './uploads.js';
 import Resolver from '@forge/resolver';
 import { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
-import { mapHealth, diffBoards, boardSummary, adfText } from './pcb/review.mjs';
+import { diffBoards, boardSummary, adfText } from './pcb/review.mjs';
 import {
   uiClient,
   actionClient,
@@ -17,11 +17,12 @@ import {
   importAttachments,
   sampleAttachments,
   projectIssues,
-  boardIssues,
+  relatedIssues,
   createFollowup,
 } from './jira.js';
 import {
   records,
+  comparisonOf, sameComparison, comparisonId, sourceIds, rememberComparison, historyFor, revisionsFor,
   saveReview,
   review,
   addPin,
@@ -31,7 +32,7 @@ import {
   withTaskReservation,
 } from './storage.js';
 
-import { assess, requirement, releasePolicy, hash } from './assurance.mjs';
+import { observed, requirement, releasePolicy, hash } from './assurance.mjs';
 
 const resolver = new Resolver();
 const active = (boards) => boards.b || boards.a || boards.art;
@@ -54,10 +55,11 @@ async function current(issue, client, allowDiscovery = false, guard = client) {
   if (stored?.boards) return stored;
   const files = filesFor(issue);
   if (stored?.indexedOnly)
-    return {
-      ...(await importAttachments(client, [...files, ...(stored.library || [])], stored.selection)),
-      library: stored.library, ids:stored.ids,boardId:stored.boardId,
-    };
+    {
+      const imported=await importAttachments(client,[...files,...(stored.library||[])],stored.selection);
+      if(stored.ids && JSON.stringify(sourceIds(imported.sources))!==JSON.stringify(stored.ids)) throw problem("SOURCE_CHANGED","Stored source bytes changed; reopen the original revision.");
+      return {...imported,library:stored.library,ids:stored.ids,boardId:stored.boardId};
+    }
   if (!files.length)
     throw problem(
       'NO_HARDWARE',
@@ -73,6 +75,23 @@ async function current(issue, client, allowDiscovery = false, guard = client) {
     'Import the available hardware attachments in the GerberLens issue panel first.',
   );
 }
+function assertExpected(input,identity) {
+  if ((input.expectedComparisonId && (!identity || input.expectedComparisonId!==comparisonId(identity))) ||
+      (input.expectedBoardId && input.expectedBoardId!==identity?.boardId) ||
+      (input.expectedBaseline && input.expectedBaseline!==identity?.a) ||
+      (input.expectedCandidate && input.expectedCandidate!==identity?.b))
+    throw problem('REVISION_CHANGED','The selected comparison differs from the expected identity. Reload the review.');
+}
+async function historicalReview(issue,guard,id) {
+  if(!/^[a-f0-9]{64}$/.test(String(id)))throw problem('UNKNOWN_COMPARISON','Choose a saved comparison.');
+  const saved=await kvs.get('comparison:'+issue.id+':'+id);
+  const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  const row=saved || (comparisonOf(meta)&&comparisonId(comparisonOf(meta))===id?meta:null);
+  if(!row || !(await sourcesVisible(issue,row.selection,row.library,guard)))throw problem('SOURCE_UNAVAILABLE','The saved comparison is unavailable.');
+  const imported=await importAttachments(guard,[...filesFor(issue),...(row.library||[])],row.selection);
+  if(JSON.stringify(sourceIds(imported.sources))!==JSON.stringify(row.ids))throw problem('SOURCE_CHANGED','The saved source bytes changed.');
+  return {...row,...imported};
+}
 function component(boards, ref, revision) {
   const board = boards[revision];
   const options = board ? board.components : refs(boards);
@@ -80,14 +99,9 @@ function component(boards, ref, revision) {
   if (!result) throw Error('Unknown component on the imported board: ' + ref);
   return result;
 }
-async function live(client, guard, issue, boards) {
-  const filenames = [boards.a?.name, boards.b?.name].filter(Boolean);
-  const all = await boardIssues(client, guard, issue, filenames);
-  return mapHealth(refs(boards), all, { includeUnmatched: true });
-}
 // Retrieve a bounded set of caller-visible evidence only when the agent requests rationale.
 async function discussionContext(issue, guard, health, library, componentRef) {
-  const work = health.linked.filter(item => !componentRef || item.refs.includes(componentRef));
+  const work=health.linked.filter(item=>!componentRef||item.refs.includes(componentRef));
   const keys = [...new Set([issue.key, ...work.map(item => item.key)])];
   const pageIds = [...new Set(library.map(file => file.pageId).filter(Boolean))];
   const jira = await Promise.all(keys.slice(0, 4).map(async key => {
@@ -116,22 +130,25 @@ async function discussionContext(issue, guard, health, library, componentRef) {
 }
 async function comparisonIdentity(issue, input) {
   const row = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
-  const identity = {boardId:row?.boardId, a:row?.ids?.a || null, b:row?.ids?.b || null};
-  if (!identity.boardId || (!identity.a && !identity.b)) throw Error('Register or reimport the board revisions first.');
-  if (input.expectedComparison && JSON.stringify(input.expectedComparison) !== JSON.stringify(identity))
+  const identity = comparisonOf(row);
+  if (!identity || (!identity.a && !identity.b)) throw Error('Register or reimport the board revisions first.');
+  if (input.expectedComparison && !sameComparison(input.expectedComparison,identity))
     throw Error('The revision comparison changed. Refresh the review and try again.');
   return identity;
 }
 async function newPin(issue, guard, input, boards, origin = 'jira') {
   const identity = await comparisonIdentity(issue,input);
   await requirePermission(guard, issue.key, ['EDIT_ISSUES']);
-  const c = component(boards, input.componentRef, input.revision);
+  const slot=input.revision || (boards.b?.components.some(c=>c.ref.toUpperCase()===String(input.componentRef).toUpperCase())?'b':'a');
+  if(!['a','b'].includes(slot)||!identity[slot]||!boards[slot])throw Error('Choose a registered revision containing this component.');
+  const c=component(boards,input.componentRef,slot);
   const severity = String(input.severity || '').toLowerCase();
   if (!['info', 'warning', 'blocker'].includes(severity))
     throw Error('Choose info, warning or blocker severity.');
   return addPin(issue.id, {
     origin,
-    revisionId: identity[input.revision || (boards.b ? 'b' : 'a')],
+    comparison:identity,
+    revisionId:identity[slot],
     componentRef: c.ref,
     x: c.x,
     y: c.y,
@@ -144,6 +161,7 @@ async function newTask(issue, client, guard, input, boards) {
   const identity = await comparisonIdentity(issue,input);
   const pin = input.number ? await kvs.get(pinKey(issue.id, Number(input.number))) : null;
   if (input.number && !pin) throw Error('This review pin is unavailable.');
+  if (pin && (!sameComparison(pin.comparison,identity) || ![identity.a,identity.b].includes(pin.revisionId))) throw Error('This comment belongs to another comparison.');
   const c =
     !pin && input.componentRef === 'BOARD' && differences(boards).some((d) => d.ref === 'BOARD')
       ? { ref: 'BOARD' }
@@ -152,7 +170,6 @@ async function newTask(issue, client, guard, input, boards) {
     ? 'Review ' + c.ref + ' · ' + pin.note.slice(0, 180)
     : text(input.summary, 'a summary', 240);
   const description = pin ? pin.note : text(input.description, 'a description', 4000);
-  if (pin && ![identity.a,identity.b].includes(pin.revisionId)) throw Error('This comment belongs to another revision.');
   const id = JSON.stringify([identity,pin ? 'pin-' + pin.number : [c.ref,summary,description]]);
   const key = taskKey(issue.id, id);
   const result = await withTaskReservation(
@@ -170,7 +187,7 @@ async function newTask(issue, client, guard, input, boards) {
   );
   if(pin) await kvs.set(taskKey(issue.id,'pin-'+pin.number),result);
   await kvs.set('review-work:'+issue.id+':'+hash(JSON.stringify(identity))+':'+hash(JSON.stringify([result.key,c.ref])),
-    {...result,refs:[c.ref],changes:differences(boards).filter(d=>d.ref===c.ref)});
+    {...result,comparison:identity,refs:[c.ref],changes:differences(boards).filter(d=>d.ref===c.ref)});
 
   return result;
 }
@@ -195,12 +212,12 @@ async function recoverTask(client, issue, key) {
     token = result.nextPageToken;
   } while (token);
 }
-async function pinList(issue) {
-  const list = await pinsFor(issue.id);
+async function pinList(issue,identity,legacy=false) {
+  const list = (await pinsFor(issue.id)).filter(p=>legacy ? !p.comparison : sameComparison(p.comparison,identity));
   return Promise.all(
     list.map(async (p) => {
       const task = await kvs.get(taskKey(issue.id, 'pin-' + p.number));
-      return { ...p, task: task?.key || null };
+      return { ...p, task: task?.key || null, ...(legacy?{association:"Earlier or unspecified comparison"}:{}) };
     }),
   );
 }
@@ -215,19 +232,28 @@ async function panel(issue, client) {
         includeModels: false,
       },
     );
+    if(stored.ids && JSON.stringify(sourceIds(sources))!==JSON.stringify(stored.ids)) throw Error("Stored source bytes changed; reopen the original revision.");
     stored = {
       ...stored, indexedOnly:false,
       library: stored.library,
       sourcePack: gzipSync(JSON.stringify(sources)).toString('base64'),
     };
   }
-  return {
-    issueKey: issue.key,
-    projectKey: issue.fields.project.key,
-    files: filesFor(issue),
-    ...(stored || {}),
-    pins: stored?.sourcePack ? await pinList(issue) : [],
-  };
+  const metadata=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  const identity=comparisonOf(stored);
+  const comparisons=await historyFor(issue,client,metadata);
+  const revisions=identity ? await revisionsFor(issue,identity.boardId) : [];
+  const historicalSources=identity ? (await records('comparison:'+issue.id+':')).filter(row=>row.boardId===identity.boardId).flatMap(row=>row.library||[]) : [];
+  // Do not expose historical revision filenames when their source permission is gone.
+  const availableRevisions=await Promise.all(revisions.map(async row=>{
+    const library=row.library || [...(stored?.library||[]),...historicalSources].filter(f=>[row.source].flat().includes(f.id));
+    const available=await sourcesVisible(issue,{a:row.source},library,client);
+    return {id:row.id,available,legacy:!row.registrationVersion,...(available?{name:row.name}:{})};
+  }));
+  return {issueKey:issue.key,projectKey:issue.fields.project.key,files:filesFor(issue),...(stored||{}),
+    comparisons,revisions:availableRevisions,
+    pins:identity ? await pinList(issue,identity) : [],
+    legacyPins:stored?.sourcePack ? await pinList(issue,null,true) : []};
 }
 async function hub(client, project, compact = false) {
   if(compact) {
@@ -237,7 +263,7 @@ async function hub(client, project, compact = false) {
       let issue;
       try {issue=await issueInfo(client,row.issueKey);} catch(error){if([403,404].includes(error.status))continue;throw error;}
       if(String(issue.fields.project.id)!==String(project.id) || !(await sourcesVisible(issue,row.selection,row.library,client)))continue;
-      const identity={boardId:row.boardId,a:row.ids?.a || null,b:row.ids?.b || null};
+      const identity=comparisonOf(row);
       boards.push({issueKey:issue.key,summary:issue.fields.summary || issue.key,name:row.name,boardId:row.boardId,
         filenames:row.filenames,flags:row.flags,departments:row.departments,reviewTasks:await reviewTasks(issue,client,identity)});
     }
@@ -249,19 +275,14 @@ async function hub(client, project, compact = false) {
   ]);
   const visible = new Map(issues.map((i) => [String(i.id), i]));
   const boards = [];
-  const blockers = new Set();
   for (const row of meta) {
     const item = visible.get(String(row.issueId));
     if (!item) continue;
     if (row.cleared) continue;
     if (!(await sourcesVisible(item,row.selection,row.library,client))) continue;
-    const related = await boardIssues(client, client, item, row.filenames || [row.name], issues);
-    const health = mapHealth(
-      row.refs.map((ref) => ({ ref })),
-      related,
-      { includeUnmatched: true },
-    );
-    for (const ticket of health.linked) if (ticket.state === 'blocker') blockers.add(ticket.key);
+    const related = await relatedIssues(client,client,item);
+    const identity=comparisonOf(row);
+    const scoped=await scopedWork(item,client,identity,related);
     boards.push({
       issueKey: item.key,summary:item.fields.summary || item.key,
       name: row.name,boardId:row.boardId,
@@ -269,11 +290,11 @@ async function hub(client, project, compact = false) {
       flags: row.flags,
       departments:row.departments,
       filenames:row.filenames,
-      reviewTasks:await reviewTasks(item,client,{boardId:row.boardId,a:row.ids?.a || null,b:row.ids?.b || null}),
-      openPins: (await pinsFor(row.issueId)).filter((p) => !p.resolved).length,
+      reviewTasks:scoped.tasks,
+      openPins:(await pinsFor(row.issueId)).filter(p=>sameComparison(p.comparison,identity)&&!p.resolved).length,
     });
   }
-  return { projectKey: project.key, boards, blockers: blockers.size, issues:issues.filter(i=>!i.fields.issuetype?.subtask).slice(0,100).map(i=>({key:i.key,summary:i.fields.summary || i.key})) };
+  return { projectKey: project.key, boards, issues:issues.filter(i=>!i.fields.issuetype?.subtask).slice(0,100).map(i=>({key:i.key,summary:i.fields.summary || i.key})) };
 }
 async function contextBoards(issue,guard,context={}) {
   const direct = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
@@ -287,7 +308,8 @@ async function contextBoards(issue,guard,context={}) {
     let linked;
     try { linked=await issueInfo(guard,linkedKey); } catch(e) { if([403,404].includes(e.status)) continue; throw e; }
     const accessible=await kvs.get('project:'+linked.fields.project.id+':'+linked.id);
-    if(accessible && !accessible.cleared && await sourcesVisible(linked,accessible.selection,accessible.library,guard)) matches.push(linked);
+    if(accessible && !accessible.cleared && await sourcesVisible(linked,accessible.selection,accessible.library,guard) &&
+      (await reviewTasks(linked,guard,comparisonOf(accessible))).some(task=>task.key===issue.key)) matches.push(linked);
   }
   return matches;
 }
@@ -332,16 +354,20 @@ function define(name, handle) {
     }
   });
 }
-async function releaseReport(issue, guard) {
-  const stored = await review(issue, false, guard);
+async function releaseReport(issue, guard, input={}) {
+  const stored = input.comparisonId ? await historicalReview(issue,guard,input.comparisonId) : await review(issue, false, guard);
   if (stored?.stale) throw Error('A source is unavailable. Open Import to choose accessible files.');
-  if (!stored?.ids) throw Error('Register the existing revisions to calculate their release status.');
+  if (!stored?.ids) throw Error('Register the existing revisions to read their board records.');
+  const identity=comparisonOf(stored);
+  assertExpected(input,identity);
   const boards = stored.boards || (await current(issue, guard)).boards;
-  const linked = await boardIssues(guard, guard, issue, [boards.a?.name, boards.b?.name].filter(Boolean));
+  const linked=await relatedIssues(guard,guard,issue);
   const contracts = [];
+  const legacyRequirements=[];
   const specs = new Map();
   for (const work of linked) {
     const ref = releasePolicy(work);
+    if (['gerberlens.spec-link.v1','gerberlens.contract.v1'].includes(ref?.schema) && ref.board===issue.key && ref.boardId!==stored.boardId) {legacyRequirements.push({key:work.key,association:'Earlier or unspecified board'});continue;}
     if (ref?.schema !== 'gerberlens.spec-link.v1' || ref.board !== issue.key) {
       const contract = requirement(work,issue.key);
       if (contract) contracts.push(contract);
@@ -349,7 +375,7 @@ async function releaseReport(issue, guard) {
     }
     if (!specs.has(ref.pageId)) specs.set(ref.pageId,await specContracts(guard,String(ref.pageId)));
     const spec = specs.get(ref.pageId);
-    const matches = spec.blocks.filter(block=>block.board === issue.key && block.ref === ref.ref && block.type === ref.type);
+    const matches = spec.blocks.filter(block=>block.board === issue.key && block.boardId===stored.boardId && block.ref === ref.ref && block.type === ref.type);
     if (matches.length !== 1) throw Error('The specification for ' + work.key + ' must identify one contract.');
     const contract = requirement({...work,fields:{...work.fields,description:JSON.stringify(matches[0])}},issue.key);
     if (!contract) throw Error('Invalid specification contract for ' + work.key);
@@ -357,14 +383,19 @@ async function releaseReport(issue, guard) {
     contract.version = hash(JSON.stringify([contract.version,spec.pageId,spec.version]));
     contracts.push(contract);
   }
-  const evidence = await records('verification:' + issue.id + ':');
-  const result = assess({boardKey:issue.key,boards,ids:stored.ids,contracts,evidence,policy:releasePolicy(issue)});
-  const submissions = await records('submission:' + issue.id + ':');
-  if (specs.size) result.contextSource = "Caller-visible Jira REST and Confluence REST";
-  result.boardId = stored.boardId;
-  result.submissions = submissions.filter(e=>e.revision === result.current &&
-    contracts.some(c=>c.id === e.contract && c.version === e.version));
-  return result;
+  const allEvidence=await records('verification:'+issue.id+':');
+  const allSubmissions=await records('submission:'+issue.id+':');
+  const currentRevision=stored.ids.b || stored.ids.a || stored.ids.art;
+  const evidence=allEvidence.filter(e=>e.boardId===stored.boardId);
+  const findings=contracts.map(contract=>({contract,before:observed(boards.a,contract),after:observed(active(boards),contract),
+    currentRecord:evidence.find(e=>e.contract===contract.id&&e.version===contract.version&&e.revision===currentRevision),
+    previous:evidence.find(e=>e.contract===contract.id&&e.version===contract.version&&e.revision===stored.ids.a&&stored.ids.a!==currentRevision)}));
+  return {schemaVersion:2,boardKey:issue.key,boardId:stored.boardId,comparison:identity,current:currentRevision,baseline:stored.ids.b?stored.ids.a:null,
+    changes:differences(boards),findings,legacyRequirements,
+    legacyEvidence:allEvidence.filter(e=>!e.boardId).map(e=>({...e,association:'Earlier or unspecified board'})),
+    legacySubmissions:allSubmissions.filter(e=>!e.boardId).map(e=>({...e,association:'Earlier or unspecified board'})),
+    submissions:allSubmissions.filter(e=>e.boardId===stored.boardId&&e.revision===currentRevision&&contracts.some(c=>c.id===e.contract&&c.version===e.version)),
+    note:'Board measurements and existing records for inspection. Jira status and measurements do not establish engineering approval.',contextSource:specs.size?'Caller-visible Jira REST and Confluence REST':'Caller-visible Jira REST'};
 }
 define('release-context', releaseReport);
 define('register-revisions', (issue,client)=>editReview(issue,client,async()=>{
@@ -374,7 +405,8 @@ define('register-revisions', (issue,client)=>editReview(issue,client,async()=>{
     const imported = await importAttachments(client,[...filesFor(issue),...(stored.library || [])],stored.selection);
     await saveReview(issue,imported.selection,imported.boards,differences(imported.boards),imported.sources,stored.library);
   }
-  return releaseReport(issue,client);
+  const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  return {boardId:meta.boardId,comparison:comparisonOf(meta),current:meta.ids.b||meta.ids.a||meta.ids.art,baseline:meta.ids.b?meta.ids.a:null};
 }));
 define('reviewer-teams', async (issue, client, input, context) => {
   if (!context.accountId) throw Error('A signed-in reviewer is required.');
@@ -394,27 +426,44 @@ define('verify-interface', async (issue, client, input, context) => {
   const finding = report.findings.find(f => f.contract.id === input.contract && f.contract.version === input.version);
   if (!finding || ![report.current,report.baseline].filter(Boolean).includes(input.revision)) throw Error('Reload the current requirement and revision.');
   const reference = text(input.reference,'an evidence reference',500);
-  const row = {contract:input.contract,version:input.version,revision:input.revision,reference,
-    reviewer:context.accountId,verifiedAt:new Date().toISOString(),outcome:'passed'};
-  const key = 'verification:' + issue.id + ':' + hash(JSON.stringify([row.revision,row.version,row.contract,row.reference,row.reviewer]));
+  const row = {boardId:report.boardId,contract:input.contract,version:input.version,revision:input.revision,reference,
+    reviewer:context.accountId,verifiedAt:new Date().toISOString(),outcome:'recorded'};
+  const key = 'verification:' + issue.id + ':' + hash(JSON.stringify([row.boardId,row.revision,row.version,row.contract,row.reference,row.reviewer]));
   if (!(await kvs.get(key))) await kvs.set(key,row,{keyPolicy:'FAIL_IF_EXISTS'});
   return releaseReport(issue,client);
 });
 async function reviewTasks(issue,client,identity) {
   if (!identity?.boardId) return [];
-  const suffix=issue.id+':'+hash(JSON.stringify(identity))+':';
+  const suffix=issue.id+':'+comparisonId(identity)+':';
   const rows = [...await records('review-group:'+suffix),...await records('review-work:'+suffix)];
   const result = [];
   for (const row of rows) {
     try {
-      const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status,assignee`);
-      result.push({...row,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done'});
+      const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status,assignee,summary`);
+      result.push({...row,comparison:identity,summary:work.fields.summary,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done',statusCategory:work.fields.status?.statusCategory?.key});
     } catch(e) {
       if (![403,404].includes(e.status)) throw e;
       result.push({department:row.department,refs:row.refs,status:'Unavailable',done:false});
     }
   }
   return result;
+}
+// Jira relations are discovery context. Only the exact ordered association supplies PCB health.
+async function scopedWork(issue,client,identity,related) {
+  const tasks=await reviewTasks(issue,client,identity);
+  const known=new Set(tasks.map(task=>task.key).filter(Boolean));
+  const general=related.filter(row=>!known.has(row.key)).map(row=>({key:row.key,summary:row.fields.summary,
+    status:row.fields.status?.name,association:'Earlier or unspecified comparison'}));
+  const byRef=Object.create(null), linked=[];
+  for(const task of tasks.filter(t=>t.key)) {
+    const row=related.find(r=>r.key===task.key);
+    linked.push({key:task.key,summary:task.summary || row?.fields.summary,status:task.status,refs:task.refs||[],comparison:identity});
+    for(const ref of task.refs||[]) {
+      const entry=byRef[ref] ||= {keys:[]};
+      if(!entry.keys.includes(task.key))entry.keys.push(task.key);
+    }
+  }
+  return {tasks,general,health:{byRef,linked}};
 }
 define('link-review-work', (issue,client,input)=>editReview(issue,client,async()=>{
   if(!input.expectedComparison) throw Error('Refresh the comparison first.');
@@ -436,7 +485,14 @@ define('link-review-work', (issue,client,input)=>editReview(issue,client,async()
   const response=await client.requestJira(route`/rest/api/3/issueLink`,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({type:{name:type.name},outwardIssue:{key:issue.key},inwardIssue:{key:target.key}})});
   if(!response.ok) throw Error('Jira could not link the issues ('+response.status+').');
-  await kvs.set(key,{key:target.key,refs:[ref],changes});
+  const priorAssociations=[];
+  for(const saved of await records('comparison:'+issue.id+':')) {
+    if(sameComparison(saved.comparison,identity))continue;
+    const suffix=issue.id+':'+comparisonId(saved.comparison)+':';
+    const associations=[...await records('review-work:'+suffix),...await records('review-group:'+suffix)];
+    if(associations.some(row=>row.key===target.key))priorAssociations.push(saved.comparison);
+  }
+  await kvs.set(key,{key:target.key,comparison:identity,refs:[ref],changes,carriedFrom:priorAssociations});
   return {key:target.key};
 }));
 define('create-review-tasks', (issue,client,input)=>editReview(issue,client,async()=>{
@@ -458,7 +514,7 @@ define('create-review-tasks', (issue,client,input)=>editReview(issue,client,asyn
     const task=await withTaskReservation(key,mark=>createFollowup(client,client,issue,
       {summary:'Review '+label+' changes · '+issue.key,description,componentRef:'BOARD',operation:key},[],mark),
       ()=>recoverTask(client,issue,key));
-    const row={...task,department,refs:[...new Set(entries.map(c=>c.ref))],changeCount:entries.length};
+    const row={...task,comparison:identity,department,refs:[...new Set(entries.map(c=>c.ref))],changeCount:entries.length};
     await kvs.set('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':'+department,row);
     results.push(row);
   }
@@ -475,18 +531,17 @@ async function visibleMetadata(issue,client) {
   return row;
 }
 define('pins', async (issue,client) => {
-  await visibleMetadata(issue,client);
-  return pinList(issue);
+  const row=await visibleMetadata(issue,client);
+  return pinList(issue,comparisonOf(row));
 });
 define('live', async (issue,client,input) => {
   const row = await visibleMetadata(issue,client);
-  const identity={boardId:row.boardId,a:row.ids?.a || null,b:row.ids?.b || null};
-  if(input.expectedComparison && JSON.stringify(input.expectedComparison)!==JSON.stringify(identity))
+  const identity=comparisonOf(row);
+  if(input.expectedComparison && !sameComparison(input.expectedComparison,identity))
     return {changed:true};
-  const related=await boardIssues(client,client,issue,row.filenames || [row.name]);
-  const health=mapHealth(row.refs.map(ref=>({ref})),related,{includeUnmatched:true});
-  const [pins,tasks]=await Promise.all([pinList(issue),reviewTasks(issue,client,identity)]);
-  return {health,pins,reviewTasks:tasks};
+  const related=await relatedIssues(client,client,issue);
+  const [scoped,pins]=await Promise.all([scopedWork(issue,client,identity,related),pinList(issue,identity)]);
+  return {comparison:identity,health:scoped.health,pins,reviewTasks:scoped.tasks,generalJiraWork:scoped.general};
 });
 define('listConfluenceHardwareSources', listSources);
 
@@ -514,17 +569,20 @@ function appendUpload(current, input) {
   } else if (input.a && ![next.a, next.b].includes(input.a)) {
     if (!next.a) next.a = input.a;
     else if (!next.b) next.b = input.a;
-    else throw Error('Both revisions are loaded. Open Import → Jira to choose which revision to replace.');
+    else {next.a=next.b;next.b=input.a;}
   }
   return next;
 }
 for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence', 'clear-review'])
   define(name, (issue, client, input) =>
     editReview(issue, client, async () => {
+      const activeMeta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+      if(input.expectedComparison && !sameComparison(input.expectedComparison,comparisonOf(activeMeta))) throw Error('The revision comparison changed. Reopen Import.');
       if (name === 'clear-review') {
         const empty = { cleared: true };
-        await kvs
-          .transact()
+        const transaction=kvs.transact();
+        await rememberComparison(transaction,issue,await kvs.get('project:'+issue.fields.project.id+':'+issue.id));
+        await transaction
           .set('review:' + issue.id, empty)
           .set('artwork:' + issue.id, empty)
           .set('project:' + issue.fields.project.id + ':' + issue.id, empty)
@@ -533,18 +591,18 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
       }
       const previous = await review(issue, true, client);
       if (
-        previous?.stale &&
+        previous?.stale && !input.newBoard &&
         (name === 'append-upload' ||
           (name === 'importFromConfluence' && !input.revAAttachmentId && !input.revBAttachmentId))
       )
         throw Error(
           'A loaded source is unavailable. Clear the review or select replacement revisions first.',
         );
-      const current = previous?.selection || {};
-      const { expectedSelection, artworkSlot, confirmPair, ...requested } = input;
-      if (expectedSelection && JSON.stringify(expectedSelection) !== JSON.stringify(current))
+      const current = input.newBoard ? {} : previous?.selection || {};
+      const { expectedSelection, artworkSlot }=input;
+      if (expectedSelection && JSON.stringify(expectedSelection) !== JSON.stringify(previous?.selection || {}))
         throw Error('The review changed. Reopen Import to see the current selection.');
-      let library = previous?.library || [],
+      let library = input.newBoard ? [] : previous?.library || [],
         files = filesFor(issue),
         selection;
       if (name === 'sample') {
@@ -572,10 +630,26 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
           const foreign = [current.art || []].flat().filter((id) => !id.startsWith('cf:' + page.id + ':'));
           selection.art = [...new Set([...foreign, ...input.gerberAttachmentIds.map(find)])];
         }
-      } else selection = { ...current, ...requested };
+      } else selection={...current,...Object.fromEntries(['a','b','art'].filter(slot=>Object.hasOwn(input,slot)).map(slot=>[slot,input[slot]]))};
       const selectedIds = new Set(selectionIds(selection));
       library = library.filter((f) => selectedIds.has(f.id));
       const result = await importAttachments(client, [...files, ...library], selection);
+      const ids=sourceIds(result.sources);
+      if(ids.a && ids.a===ids.b) throw Error('Baseline and candidate must have different revision content.');
+      const home=await kvs.get('board-home:'+issue.id);
+      const existingBoard=activeMeta?.boardId || home?.id;
+      if(existingBoard && !input.newBoard) {
+        const registered=await revisionsFor(issue,existingBoard);
+        const known=new Set(registered.map(r=>r.id));
+        const family=name=>String(name||'').replace(/\.kicad_pcb$/i,'').replace(/[_ .-]+rev[_ .-]*[a-z0-9]+$/i,'').toLowerCase();
+        const families=new Set(registered.map(r=>family(r.name)));
+        const selected=['a','b'].filter(slot=>ids[slot]);
+        const unknown=selected.filter(slot=>!known.has(ids[slot]));
+        if(registered.length && unknown.length && !selected.some(slot=>known.has(ids[slot]) || families.has(family(result.boards[slot].name))))
+          throw Error('This design is unrelated to the selected board. Choose Create new board in Import.');
+        if((registered.length || activeMeta?.ids?.art) && unknown.length && input.confirmSameBoard!==true && input.confirmPair!==true)
+          throw Error('Confirm the new revision belongs to this board, or choose Create new board.');
+      }
       if (result.boards.a && result.boards.b) {
         const old = new Set(result.boards.a.components.map(c=>c.ref));
         const next = result.boards.b.components;
@@ -591,12 +665,47 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
         result.sources,
         library,
         name === "sample" ? "b" : ["a","b"].includes(artworkSlot) ? artworkSlot : null,
+        {newBoard:input.newBoard===true},
       );
       return panel(await issueInfo(client, issue.key), client);
     }),
   );
+// Reopen exact comparisons without rebinding review records. Revalidate bytes and source permissions.
+define('select-comparison',(issue,client,input)=>editReview(issue,client,async()=>{
+  const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  if(input.expectedComparison&&!sameComparison(input.expectedComparison,comparisonOf(meta)))throw Error('The revision comparison changed. Refresh the review.');
+  const saved=await kvs.get('comparison:'+issue.id+':'+String(input.comparisonId));
+  const row=saved || (comparisonOf(meta)&&comparisonId(comparisonOf(meta))===input.comparisonId?{...meta,comparison:comparisonOf(meta)}:null);
+  if(!row || !row.comparison || !(await sourcesVisible(issue,row.selection,row.library,client)))
+    throw Error('This saved comparison source is unavailable.');
+  const imported=await importAttachments(client,[...filesFor(issue),...(row.library||[])],row.selection);
+  await saveReview(issue,imported.selection,imported.boards,differences(imported.boards),imported.sources,row.library||[],null,
+    {boardId:row.boardId,expectedIds:row.ids,fabrication:row.fabrication});
+  return panel(issue,client);
+}));
+define('select-revisions',(issue,client,input)=>editReview(issue,client,async()=>{
+  const meta=await visibleMetadata(issue,client);
+  if(!sameComparison(input.expectedComparison,comparisonOf(meta))) throw Error('The revision comparison changed. Refresh the review.');
+  const revisions=await revisionsFor(issue,meta.boardId);
+  const historicalSources=(await records('comparison:'+issue.id+':')).filter(row=>row.boardId===meta.boardId).flatMap(row=>row.library||[]);
+  const selected={};let library=[];const expectedIds={};const chosen=[];
+  for(const slot of ['a','b']) {
+    if(!input[slot])continue;
+    const row=revisions.find(r=>r.id===input[slot]);
+    if(!row)throw Error('Choose revisions registered to this board.');
+    selected[slot]=row.source;expectedIds[slot]=row.id;chosen.push(row);
+    library.push(...(row.library||[]),...[...(meta.library||[]),...historicalSources].filter(f=>[row.source].flat().includes(f.id)));
+  }
+  if(chosen.length===2 && chosen.some(row=>!row.registrationVersion) && input.confirmSameBoard!==true)throw Error('Confirm that these older registered revisions belong to the same design before comparing.');
+  if(!selected.a&&!selected.b || expectedIds.a && expectedIds.a===expectedIds.b)throw Error('Choose one revision or two different revisions.');
+  library=[...new Map(library.map(f=>[f.id,f])).values()];
+  if(!(await sourcesVisible(issue,selected,library,client)))throw Error('A saved revision source is unavailable.');
+  const imported=await importAttachments(client,[...filesFor(issue),...library],selected);
+  await saveReview(issue,imported.selection,imported.boards,differences(imported.boards),imported.sources,library,null,{boardId:meta.boardId,expectedIds});
+  return panel(issue,client);
+}));
 define('pin', async (issue, client, input) =>
-  input.expectedComparison ? editReview(issue,client,async()=>newPin(issue, client, input, (await current(issue, client)).boards)) : newPin(issue,client,input,(await current(issue,client)).boards),
+  {const stored=await current(issue,client);return newPin(issue,client,{...input,expectedComparison:input.expectedComparison||comparisonOf(stored)},stored.boards);},
 );
 define('task', async (issue, client, input) =>
   editReview(issue,client,async()=>newTask(issue, client, client, input, (await current(issue, client)).boards)),
@@ -608,7 +717,7 @@ define('resolve', async (issue, client, input) => {
   const key = pinKey(issue.id, Number(input.number)),
     pin = await kvs.get(key);
   if (!pin) throw Error('Review pin no longer exists.');
-  if(input.expectedComparison && ![identity.a,identity.b].includes(pin.revisionId)) throw Error('This comment belongs to another revision.');
+  if(!sameComparison(pin.comparison,identity) || ![identity.a,identity.b].includes(pin.revisionId)) throw Error('This comment belongs to another comparison.');
   await kvs.set(key, { ...pin, resolved: true });
   return true;
 });
@@ -621,7 +730,7 @@ async function executeAction(name, input, context) {
       client = actionClient();
     const key = input.issueKey || input.context?.jira?.issueKey;
     let visible = await issueInfo(guard, key);
-    if (['release','summary','health','diff'].includes(name) && !(await kvs.get('project:'+visible.fields.project.id+':'+visible.id)) && !filesFor(visible).length) {
+    if (!input.comparisonId && ['release','summary','health','diff'].includes(name) && !(await kvs.get('project:'+visible.fields.project.id+':'+visible.id)) && !filesFor(visible).length) {
       const choices = await contextBoards(visible,guard,context);
       if(choices.length>1) return {code:'CHOOSE_BOARD',issueKey:key,choices:choices.map(b=>b.key),error:'Choose a board review issue to continue.'};
       if(choices.length===1) visible=choices[0];
@@ -632,7 +741,7 @@ async function executeAction(name, input, context) {
           const {files}=await pageHardware(guard,page.id);
           sources.push({pageId:page.id,title:page.title,files:files.map(f=>f.name)});
         }
-        return {schemaVersion:1,issueKey:key,state:'Insufficient evidence',sources,
+        return {schemaVersion:2,issueKey:key,sources,
           next:sources.length?'Open Import in this issue, choose Confluence, then confirm the revisions from a listed page.':'Attach hardware or link a release specification to this issue.'};
       }
     }
@@ -640,23 +749,25 @@ async function executeAction(name, input, context) {
     issue.fields.attachment = visible.fields.attachment;
     if (input.projectKey && issue.fields.project.key.toUpperCase() !== String(input.projectKey).toUpperCase())
       throw Error('The board review belongs to a different project.');
-    if (name === 'release') return await releaseReport(visible, guard);
+    if (name === 'release') return await releaseReport(visible, guard,input);
     if (name === 'submit') {
       await requirePermission(guard, issue.key, ['EDIT_ISSUES']);
       if (input.confirmed !== true) throw Error('Confirm submission with the engineer first.');
-      const report = await releaseReport(visible,guard);
+      const report = await releaseReport(visible,guard,input);
+      if(input.comparisonId)throw Error('Select the target comparison before submitting evidence.');
       const finding = report.findings.find(f=>f.contract.id === input.contract && f.contract.version === input.contractVersion);
       if (!finding || input.revision !== report.current) throw Error('Refresh the contract and target revision.');
       const reference = text(input.reference,'a verification artifact reference',500);
       const observation = text(input.observation,'a test result and its limitations',1000);
-      const row = {revision:report.current,contract:finding.contract.id,version:finding.contract.version,
+      const row = {boardId:report.boardId,revision:report.current,contract:finding.contract.id,version:finding.contract.version,
         reference,observation,reviewer:context.principal?.accountId || context.accountId,status:'Pending human review'};
       const key = 'submission:' + issue.id + ':' + hash(JSON.stringify(row));
       try {await kvs.set(key,{...row,submittedAt:new Date().toISOString()},{keyPolicy:'FAIL_IF_EXISTS'});}
       catch(error){if (!(await kvs.get(key))) throw error;}
-      return {schemaVersion:1,revision:report.current,status:row.status,state:report.state};
+      return {schemaVersion:2,revision:report.current,boardId:report.boardId,status:row.status};
     }
-    const { boards, library = [], ids, boardId } = await current(
+    if(input.comparisonId && !['summary','diff','health'].includes(name))throw Error('Select the target comparison before editing it.');
+    const { boards, library = [], ids, boardId } = input.comparisonId ? await historicalReview(visible,guard,input.comparisonId) : await current(
       issue,
       client,
       ['summary', 'diff', 'health'].includes(name),
@@ -668,11 +779,9 @@ async function executeAction(name, input, context) {
       name,
       version,
     }));
-    const comparison = boardId && ids ? {boardId,a:ids.a || null,b:ids.b || null} : null;
-    if ((input.expectedBaseline && input.expectedBaseline!==comparison?.a) ||
-        (input.expectedCandidate && input.expectedCandidate!==comparison?.b))
-      throw problem('REVISION_CHANGED','The active comparison differs from the expected revision hashes. Reload the review.');
-    const provenance = {comparison,revisionFiles:{baseline:boards.a?.name || null,candidate:boards.b?.name || null}};
+    const comparison=comparisonOf({boardId,ids});
+    assertExpected(input,comparison);
+    const provenance = {comparison,comparisonId:comparison?comparisonId(comparison):null,revisionFiles:{baseline:boards.a?.name || null,candidate:boards.b?.name || null}};
     const requestedRef=typeof input.componentRef==='string'?input.componentRef.trim().toUpperCase():null;
     const selectedChanges=()=>differences(boards).filter(c=>!requestedRef || c.ref.toUpperCase()===requestedRef);
     const board = active(boards);
@@ -693,7 +802,9 @@ async function executeAction(name, input, context) {
         issueKey: issue.key,
         ...(releaseFiles.length ? { releaseFiles } : {}),
         ...provenance,
-        ...boardSummary(board, pins.filter(p=>!comparison || [comparison.a,comparison.b].includes(p.revisionId))),
+        ...boardSummary(board,pins.filter(p=>sameComparison(p.comparison,comparison))),
+        legacyComments:pins.filter(p=>!p.comparison).map(p=>({...p,association:'Earlier or unspecified comparison'})),
+        comparisons:await historyFor(issue,guard,await kvs.get('project:'+issue.fields.project.id+':'+issue.id)),
         ...(componentEvidence ? {componentEvidence} : {}),
         ...(board.format === 'gerber'
           ? { layers: board.layers.map(({ name, layer }) => ({ name, layer })) }
@@ -715,10 +826,9 @@ async function executeAction(name, input, context) {
       };
     }
     if (name === 'health') {
-      const health =
-        board.format === 'gerber'
-          ? { byRef: {}, linked: [], blockers: 0, note: 'Artwork has no component references.' }
-          : await live(client, guard, issue, boards);
+      const related=await relatedIssues(client,guard,issue);
+      const scoped=await scopedWork(issue,guard,comparison,related);
+      const health=scoped.health;
       const parts = new Map(
         refs(boards)
           .reverse()
@@ -737,8 +847,8 @@ async function executeAction(name, input, context) {
         ...provenance,
         ...health,
         affected,
-        reviewTasks:await reviewTasks(issue,guard,comparison),
-        matchNote:'Component references in Jira text suggest relevance; confirm against the actual work item. Status classification is heuristic.',
+        reviewTasks:scoped.tasks,generalJiraWork:scoped.general,
+        matchNote:'Only explicit associations to the ordered comparison are PCB review work. General Jira work has an earlier or unspecified comparison. Jira status is not engineering approval.',
         ...(input.includeContext === true ? {discussionContext:await discussionContext(issue,guard,health,library,requestedRef)} : {}),
       };
     }

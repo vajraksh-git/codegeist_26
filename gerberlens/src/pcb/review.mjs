@@ -97,6 +97,7 @@ export function adfText(node) {
   if (node.type === 'text') return node.text || '';
   return (node.content || []).map(adfText).join(node.type === 'paragraph' ? '' : ' ');
 }
+// Legacy heuristic retained for historical regression coverage only. Runtime activity uses explicit associations.
 export function mapHealth(components, issues, { includeUnmatched = false } = {}) {
   const refs = new Map(components.map((c) => [c.ref.toUpperCase(), c.ref]));
   const byRef = Object.create(null),

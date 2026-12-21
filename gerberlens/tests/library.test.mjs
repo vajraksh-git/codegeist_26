@@ -62,7 +62,10 @@ test('linked pages, title search, complete paginated file list, version-pinned i
   assert.equal(summary.releaseFiles[0].version, 2);
   assert.equal(summary.releaseFiles[0].pageTitle, 'Power release');
   assert.equal((await api.diff(input, ctx)).changes.length, 4);
-  assert.equal((await api.health(input, ctx)).affected[0].ref, 'U1');
+  assert.equal((await api.health(input, ctx)).affected.length,0);
+  assert.equal((await api.health(input, ctx)).generalJiraWork[0].key,'HW-2');
+  await data('link-review-work',{expectedComparison:{boardId:opened.boardId,a:opened.ids.a,b:opened.ids.b},componentRef:'U1',targetKey:'HW-2'});
+  assert.equal((await api.health(input,ctx)).affected[0].ref,'U1');
   const detail = await api.health({...input,includeContext:true},ctx);
   assert.equal(detail.discussionContext.jira[0].comments[0].id,'123');
   assert.match(detail.discussionContext.jira[0].comments[0].text,/rationale not recorded/);

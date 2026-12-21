@@ -8,6 +8,7 @@ const rows = new Map(),
   files = new Map(),
   tasks = [];
 export const libraryFiles = new Map();
+export const additionalIssues=new Map();
 let canReadLibrary = true;
 export async function seedLibrary() {
   for (const [id, name] of [
@@ -104,7 +105,7 @@ function client(actor) {
       if (!canReadLibrary && actor !== 'app') return reply({}, 403);
       const url = new URL(path, 'https://jira.invalid');
       if (url.pathname === '/wiki/api/v2/pages/71' && url.searchParams.has('body-format')) {
-        const spec = {schema:'gerberlens.contract.v1',board:issue.key,ref:'J1',type:'placement',expected:[9,24],tolerance:0.5};
+        const spec = {schema:'gerberlens.contract.v1',board:issue.key,boardId:rows.get('project:'+issue.fields.project.id+':'+issue.id)?.boardId,ref:'J1',type:'placement',expected:[9,24],tolerance:0.5};
         const doc = {type:'doc',content:[{type:'codeBlock',content:[{type:'text',text:JSON.stringify(spec)}]}]};
         return reply({id:'71',title:'Robot enclosure',version:{number:2},body:{atlas_doc_format:{value:JSON.stringify(doc)}}});
       }
@@ -139,6 +140,8 @@ function client(actor) {
       if (['issue/HW-1/comment','issue/HW-2/comment'].includes(endpoint))
         return allow ? reply({total:1,comments:[{id:'123',created:'2026-01-01',body:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Review U1 routing; rationale not recorded.'}]}]}}]}) : reply({},404);
       if (endpoint === 'issue/HW-1') return allow ? reply(issue) : reply({}, 404);
+      const extra=additionalIssues.get(endpoint.replace(/^issue\//,''));
+      if(extra)return allow?reply(extra):reply({},404);
       if (endpoint === 'issue/HW-2') return allow ? reply(visibleBug) : reply({},404);
       if (endpoint === 'issueLink') return new Response(null,{status:201});
       const task = tasks.find(t=>endpoint==='issue/'+t.key);
@@ -169,10 +172,12 @@ function client(actor) {
       const body = opts.body ? JSON.parse(opts.body) : null;
       if (endpoint === 'search/jql') {
         if (body.jql.startsWith('id in'))
-          return reply({ issues: [issue, visibleBug].map(({ id }) => ({ id })) });
+          return reply({ issues: [issue, visibleBug,...additionalIssues.values(),...tasks].map(({ id }) => ({ id })) });
         if (body.jql.startsWith('parent')) {
           if (body.properties) return reply({ issues: tasks });
-          const linked = body.jql.startsWith('parent = HW-1 OR') ? [visibleBug] : [];
+          const parent=body.jql.match(/^parent = ([A-Z0-9_-]+) OR/)?.[1];
+          const linked=parent==='HW-1'?[visibleBug]:[];
+          linked.push(...tasks.filter(t=>t.fields.parent?.key===parent).map(t=>({...t,fields:{...t.fields,status:{name:'To Do',statusCategory:{key:'new'}}}})));
           if (linked.length && actor === 'app') linked.push(secretBug);
           return reply({ issues: linked });
         }
@@ -194,7 +199,7 @@ function client(actor) {
         if (rejectSub && body.fields.parent) return reply({ errors: { parent: 'Parent not allowed' } }, 400);
         const key = 'HW-' + (10 + tasks.length);
         tasks.push({
-          key,
+          key,id:String(3000+tasks.length),
           fields: body.fields,
           update: body.update,
           properties: Object.fromEntries(body.properties.map((p) => [p.key, p.value])),
@@ -252,12 +257,14 @@ export function configure(options) {
 }
 export function reset() {
   libraryFiles.clear();
+  additionalIssues.clear();
   canReadLibrary = true;
   rows.clear();
   calls.length = 0;
   files.clear();
   tasks.length = 0;
   issue.fields.attachment = [];
+  delete visibleBug.fields.description;
   allow = true;
   loseReply = false;
   rejectSub = false;

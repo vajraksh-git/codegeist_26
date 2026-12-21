@@ -3,10 +3,12 @@
 from pathlib import Path
 import sys
 import subprocess
+import tempfile
 from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[1]
 files = root / "samples"
+evidence = tempfile.TemporaryDirectory(prefix="gerberlens-browser-")
 native = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 host = subprocess.Popen(
     ["node", "tests/browser-fixture.mjs", *([str(native)] if native else [])],
@@ -19,7 +21,11 @@ window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
   if(op==="invoke")window.invocations.push(args.functionKey);
   const hub=location.search.includes('hub');
   if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'},modal:{workspace:true}})}};
-  if(op==='invoke') return (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
+  if(op==='invoke') {
+    const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
+    if(args.functionKey==='live' && window.delayNextLive){window.delayNextLive=false; await new Promise(resolve=>window.releaseLive=resolve);}
+    return result;
+  }
 }};
 window.violations=[];
 document.addEventListener('securitypolicyviolation',e=>window.violations.push([e.violatedDirective,e.blockedURI,e.sourceFile,e.lineNumber,e.columnNumber,e.sample]));
@@ -81,6 +87,27 @@ try:
         page.get_by_label("Jira issue key").fill("HW-2")
         button("Link issue").click()
         expect(page.get_by_text("Jira work linked",exact=False)).to_contain_text("HW-2")
+        # Hold an actual old status response while the comparison is changed; it must never reattach work.
+        page.evaluate("window.delayNextLive=true")
+        button("Refresh work").click()
+        page.wait_for_function("()=>typeof window.releaseLive==='function'")
+        button("Manage revisions").click()
+        page.get_by_text("Open or compare registered revisions",exact=True).click()
+        a=page.get_by_label("Saved baseline revision",exact=True)
+        b=page.get_by_label("Saved candidate revision",exact=True)
+        old_a,old_b=a.input_value(),b.input_value()
+        a.select_option(old_b)
+        b.select_option(old_a)
+        button("Open selection").click()
+        expect(page.get_by_role("dialog",name="Import hardware")).to_have_count(0)
+        expect(page.locator(".workspace-header")).to_contain_text("Rev B → Rev A")
+        page.evaluate("window.releaseLive()")
+        expect(page.get_by_text("Linked Jira work & comments (0)",exact=True)).to_be_visible()
+        button("Manage revisions").click()
+        page.get_by_text("Saved comparisons (2)",exact=True).click()
+        button("PowerCtrl_RevA.kicad_pcb → PowerCtrl_RevB.kicad_pcb").click()
+        expect(page.locator(".workspace-header")).to_contain_text("Rev A → Rev B")
+        expect(page.get_by_text("Linked Jira work & comments (3)",exact=True)).to_be_visible()
         button("Manage revisions").click()
         tab("Jira").click()
         page.get_by_label("Fabrication source belongs to").select_option("b")
@@ -94,14 +121,14 @@ try:
         button("Manage revisions").click()
         tab("Confluence").click()
         expect(page.get_by_label("Linked pages")).to_contain_text("Power release")
-        page.get_by_label("Rev A (.kicad_pcb)",exact=True).select_option("cf:71:att11:2")
-        page.get_by_label("Rev B (.kicad_pcb)",exact=True).select_option("cf:71:att12:2")
+        page.get_by_label("Baseline revision (.kicad_pcb)",exact=True).select_option("cf:71:att11:2")
+        page.get_by_label("Candidate revision (.kicad_pcb)",exact=True).select_option("cf:71:att12:2")
         button("Load selection").click()
         expect(page.get_by_role("dialog",name="Import hardware")).to_have_count(0)
         expect(page.locator(".finding-row")).to_have_count(4)
         page.goto(url+"/?hub")
         expect(page.locator(".review-row").first).to_be_visible()
-        page.screenshot(path=str(root/"evidence"/"clean-library.png"))
+        page.screenshot(path=str(Path(evidence.name)/"clean-library.png"))
         page.locator(".review-row").first.click()
         expect(page.locator(".finding-row")).to_have_count(4)
         before=page.evaluate("window.invocations.length")
@@ -110,14 +137,15 @@ try:
             expect(page.locator("canvas")).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"),width
             page.evaluate("window.scrollTo(0,0)")
-            page.screenshot(path=str(root/"evidence"/f"clean-workspace-{width}.png"))
+            page.screenshot(path=str(Path(evidence.name)/f"clean-workspace-{width}.png"))
         assert page.evaluate("window.invocations.length")==before
         page.evaluate("document.documentElement.setAttribute('data-color-mode','dark')")
-        page.screenshot(path=str(root/"evidence"/"clean-dark.png"))
+        page.screenshot(path=str(Path(evidence.name)/"clean-dark.png"))
         # Exercise the real MotorCtrl pair when the local reference files are present.
         motor=root.parent/"pcbs"
         if (motor/"MotorCtrl_RevA.kicad_pcb").exists() and (motor/"MotorCtrl_RevB.kicad_pcb").exists():
             button("Manage revisions").click()
+            page.get_by_label("Create new board (different design)").check()
             tab("Upload").click()
             page.get_by_label("Upload PCB files").set_input_files([motor/"MotorCtrl_RevA.kicad_pcb",motor/"MotorCtrl_RevB.kicad_pcb"])
             expect(page.get_by_role("heading",name="MotorCtrl",exact=True)).to_be_visible(timeout=20000)
@@ -126,11 +154,11 @@ try:
             expect(page.locator(".finding-row")).to_have_count(2)
             page.get_by_label("Change category").select_option("All changes")
             page.evaluate("window.scrollTo(0,0)")
-            page.screenshot(path=str(root/"evidence"/"clean-motorctrl.png"))
+            page.screenshot(path=str(Path(evidence.name)/"clean-motorctrl.png"))
             page.locator(".finding-row").filter(has_text="Pin 18").click()
             expect(page.locator(".context-details")).to_contain_text("What to investigate")
             page.locator(".context-details").scroll_into_view_if_needed()
-            page.screenshot(path=str(root/"evidence"/"clean-context.png"))
+            page.screenshot(path=str(Path(evidence.name)/"clean-context.png"))
         assert not page.evaluate("window.violations"),page.evaluate("window.violations")
         assert not errors,errors
         print("Passed clean library, upload, comparison, camera stability, explicit Jira work, comments, Confluence, fabrication, responsive widths, CSP and zero local-control requests.")
@@ -138,3 +166,4 @@ try:
 finally:
     host.terminate()
     host.wait(timeout=10)
+    evidence.cleanup()
