@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, router, view, rovo, Modal } from '@forge/bridge';
-import Board, { layerNames } from './Board';
+import Board from './Board';
+import LayerPanel from './LayerPanel';
+import { availableLayers } from './viewer-layers.mjs';
+import { bomCsv, downloadBlob } from './viewer-export.mjs';
+import { displayLength } from './viewer-geometry.mjs';
 import { componentCategory } from './component-category.mjs';
 import ImportDrawer from './ImportDrawer';
 import { uploadHardware } from './upload';
 import './style.css';
 
-const toggles = Object.fromEntries(Object.keys(layerNames).map((k) => [k, true]));
+const viewerPreferences = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {} };
 async function call(name, input = {}) {
   const response = await invoke(name, input);
   if (response?.error) throw Error(response.error);
@@ -49,30 +53,46 @@ function Review({issueKey,startImport=false}) {
   const [data,setData]=useState(null),[live,setLive]=useState(null),[error,setError]=useState(''),
     [busy,setBusy]=useState(''),[toast,setToast]=useState(''),[importing,setImporting]=useState(false),
     [mode,setMode]=useState('b'),[fabricationRevision,setFabricationRevision]=useState('b'),[query,setQuery]=useState(''),[filter,setFilter]=useState('All changes'),
-    [selected,setSelected]=useState(''),[selectedField,setSelectedField]=useState(''),[locate,setLocate]=useState(null),
-    [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState({...toggles}),
+    [selected,setSelected]=useState(''),[inspectBaseline,setInspectBaseline]=useState(false),[selectedField,setSelectedField]=useState(''),[locate,setLocate]=useState(null),
+    [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState(()=>({...viewerPreferences.layers})),
     [workMode,setWorkMode]=useState(''),[target,setTarget]=useState(''),[note,setNote]=useState(''),[commentType,setCommentType]=useState('note');
   const [refreshing,setRefreshing]=useState(false),[refreshedAt,setRefreshedAt]=useState(null),[refreshError,setRefreshError]=useState(''),[taskDraft,setTaskDraft]=useState(null),[options,setOptions]=useState(null),[assigneeQuery,setAssigneeQuery]=useState(''),[assignees,setAssignees]=useState([]),[optionError,setOptionError]=useState('');
   const refreshLock=useRef(false),commentRequest=useRef(null);
+  const [bottom,setBottom]=useState(viewerPreferences.bottom),[units,setUnits]=useState(viewerPreferences.units),[annotations,setAnnotations]=useState(viewerPreferences.annotations),[net,setNet]=useState(''),[corrections,setCorrections]=useState(viewerPreferences.corrections);
+  const [artworkVisibility,setArtworkVisibility]=useState(viewerPreferences.artworkVisibility);
+  useEffect(()=>{Object.assign(viewerPreferences,{layers,artworkVisibility,bottom,units,annotations,corrections});},[layers,artworkVisibility,bottom,units,annotations,corrections]);
   const lock=useRef(false), epoch=useRef(0), mounted=useRef(true);
   const identity=data?.boardId?{boardId:data.boardId,a:data.ids?.a||null,b:data.ids?.b||null,...(!data.ids?.a&&!data.ids?.b&&data.ids?.art?{art:data.ids.art}:{})}:undefined;
   const boards=data?.boards || {}, changeSet=data?.diff || [];
-  const actualMode=mode==='overlay' && !(boards.a&&boards.b)?(boards.b?'b':boards.a?'a':'art'):mode;
+  const actualMode=['overlay','split'].includes(mode) && !(boards.a&&boards.b)?(boards.b?'b':boards.a?'a':'art'):mode;
   const semantic=boards.b||boards.a;
   const artworkAvailable=boards.art && (!semantic || (data.fabrication?.boardId===data.boardId && data.fabrication?.artifact===data.ids.art && data.ids?.[fabricationRevision]===data.fabrication?.revision));
-  const board=actualMode==='overlay'?boards.b:actualMode==='art'&&!artworkAvailable?null:boards[actualMode];
+  const split=actualMode==='split';
+  const board=actualMode==='overlay'||split?boards.b:actualMode==='art'&&!artworkAvailable?null:boards[actualMode];
+  const artifactKey=JSON.stringify(data?.ids?.art || null);
+  const layerOverrides=corrections[artifactKey]||{};
+  const layerToggles=actualMode==='art'?(artworkVisibility[artifactKey]||{}):layers;
+  const updateLayerToggles=update=>{
+    if(actualMode==='art')setArtworkVisibility(prev=>({...prev,[artifactKey]:update(prev[artifactKey]||{})}));
+    else setLayers(update);
+  };
+  const layerEntries=availableLayers(board,actualMode==='overlay'||split?boards.a:null,layerOverrides);
+  const cameraBounds=board?.format==='kicad'&&boards.a&&boards.b?boards.a.bounds.map((n,i)=>i<2?Math.min(n,boards.b.bounds[i]):Math.max(n,boards.b.bounds[i])):board?.bounds;
+  const correctLayer=(id,kind)=>setCorrections(prev=>({...prev,[artifactKey]:{...prev[artifactKey],[id]:kind}}));
   const changes=changeSet.filter(c=>(filter==='All changes'||category(c)===filter) && [c.ref,c.field,c.before,c.after,titleFor(c)].join(' ').toLowerCase().includes(query.toLowerCase()));
-  const component=board?.components.find(c=>c.ref===selected)||semantic?.components.find(c=>c.ref===selected)||boards.a?.components.find(c=>c.ref===selected);
+  const inspectionBoard=split&&inspectBaseline?boards.a:board;
+  const component=inspectionBoard?.components.find(c=>c.ref===selected)||semantic?.components.find(c=>c.ref===selected)||boards.a?.components.find(c=>c.ref===selected);
   const selectedChanges=changeSet.filter(c=>c.ref===selected);
-  const revision=actualMode==='a'||!boards.b?'a':'b';
+  const revision=actualMode==='a'||(split&&inspectBaseline)||!boards.b?'a':'b';
   const comments=live?.pins||data?.pins||[];
-  const pins=comments.filter(p=>p.componentRef!=='BOARD'&&p.revisionId===data?.ids?.[revision]);
+  const revisionPins=slot=>comments.filter(p=>p.componentRef!=='BOARD'&&p.revisionId===data?.ids?.[slot]);
+  const pins=revisionPins(split?'b':revision);
   const openCount=comments.filter(p=>!p.resolved).length;
   const work=live?.reviewTasks||[];
   const general=live?.generalJiraWork||[];
   const matchingWork=work.filter(w=>w.refs?.includes(selected));
   function accept(result) {
-    setData(result);setLive(null);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
+    setData(result);setLive(null);setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
     setMode(result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
   }
   async function load() {
@@ -116,7 +136,7 @@ function Review({issueKey,startImport=false}) {
       return result||true;
     } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);return false;} finally{if(mounted.current)setBusy('');lock.current=false;}
   }
-  function pick(ref,field='') {if(lock.current)return;setPanelCollapsed(false);if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected){setNote('');commentRequest.current=null;}}
+  function pick(ref,field='',fromBaseline=false) {if(lock.current)return;setInspectBaseline(fromBaseline);setPanelCollapsed(false);if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected||inspectBaseline!==fromBaseline){setNet('');setNote('');commentRequest.current=null;}}
   async function askRovo(){
     const context = {
       issueKey, board: friendlyName(semantic?.name), boardId:data?.boardId, comparisonId:data?.comparisons?.find(c=>c.available&&JSON.stringify(c.comparison)===JSON.stringify(identity))?.comparisonId,
@@ -146,13 +166,17 @@ function Review({issueKey,startImport=false}) {
   const tabs=['Viewer','Changes','Components','Activity','Files'];
   const comparable=!!(boards.a&&boards.b);
   const activeTab=workspaceTab==='Changes'&&!comparable?'Viewer':workspaceTab;
-  const components=board?.components||[];
-  const filteredComponents=components.filter(c=>[c.ref,c.value,c.footprint,c.part].join(' ').toLowerCase().includes(componentSearch.toLowerCase()));
-  const chooseMode=m=>{setMode(m);setLocate(null);if(m!=='art')setFabricationRevision(m==='overlay'?'b':m);};
-  function activateTab(tab){setWorkspaceTab(tab);setPanelCollapsed(false);if(tab==='Changes'&&comparable&&actualMode!=='overlay')chooseMode('overlay');}
-  const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected})} disabled={!board?.components.some(c=>c.ref===selected)}>Locate</button></div>
+  const components=inspectionBoard?.components||[];
+  const filteredComponents=components.filter(c=>[c.ref,c.value,c.footprint,c.part,...c.pads.map(p=>p.net)].join(' ').toLowerCase().includes(componentSearch.toLowerCase()));
+  const chooseMode=m=>{
+    setMode(m);setLocate(null);setNet('');setInspectBaseline(false);
+    if(m==='art')pick('');
+    else setFabricationRevision(['overlay','split'].includes(m)?'b':m);
+  };
+  function activateTab(tab){setWorkspaceTab(tab);setPanelCollapsed(false);if(tab==='Changes'&&comparable&&!['overlay','split'].includes(actualMode))chooseMode('overlay');}
+  const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected,baseline:split&&inspectBaseline})} disabled={!board?.components.some(c=>c.ref===selected)&&!((actualMode==='overlay'||split)&&boards.a?.components.some(c=>c.ref===selected))}>Locate</button></div>
             {selectedChanges.filter(c=>!selectedField||c.field===selectedField).map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
-            {component&&<details><summary>Technical details</summary><p>{component.footprint} · {component.x}, {component.y} mm · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net||'Unconnected'}</p>)}</div></details>}
+            {component&&<details><summary>Technical details</summary><p>{component.footprint} · {displayLength(component.x,units)}, {displayLength(component.y,units)} {units} · {component.rotation}° · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net?<button className="ticket" aria-pressed={net===p.net} onClick={()=>setNet(net===p.net?'':p.net)}>{p.net}</button>:'Unconnected'}</p>)}</div></details>}
             <details><summary>Associated Jira work ({matchingWork.length})</summary><LinkedWork items={matchingWork}/>
             <button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>
             {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button disabled={!!taskDraft?.pending} aria-pressed={workMode==='create'} onClick={()=>openTask()}>Create issue</button></div>
@@ -176,11 +200,12 @@ function Review({issueKey,startImport=false}) {
       <nav className="workspace-tabs" role="tablist" aria-label="Board workspace">{tabs.map((tab,i)=><button key={tab} id={'workspace-tab-'+tab} role="tab" aria-selected={activeTab===tab} aria-controls="workspace-panel" disabled={tab==='Changes'&&!comparable} tabIndex={activeTab===tab?0:-1} onClick={()=>activateTab(tab)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const enabled=tabs.filter(t=>t!=='Changes'||comparable);const index=enabled.indexOf(tab);const next=e.key==='Home'?enabled[0]:e.key==='End'?enabled.at(-1):enabled[(index+(e.key==='ArrowRight'?1:enabled.length-1))%enabled.length];activateTab(next);document.getElementById('workspace-tab-'+next)?.focus();}}}>{tab}{tab==='Changes'&&comparable?' ('+changeSet.length+')':tab==='Activity'?' ('+openCount+')':''}</button>)}</nav>
       <div className={'viewer-workspace'+(panelCollapsed?' panel-collapsed':'')}>
         <section className="viewer">
-          <div className="section-head"><h2>Board</h2><div className="view-strip" aria-label="Board views">{[['a',revisionLabel(boards.a?.name)],['b',revisionLabel(boards.b?.name)],['overlay','Compare']].filter(([m])=>m==='overlay'?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
-          {board?<Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} old={actualMode==='overlay'?boards.a:null} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layers} pins={actualMode==='art'?[]:pins} onSelect={ref=>pick(ref)}/>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
-          <div className="viewer-footer">{actualMode==='overlay'&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span><label><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Focus changes</label></>}
+          <div className="section-head"><h2>Board</h2><div className="view-strip" aria-label="Board views">{[['a',revisionLabel(boards.a?.name)],['b',revisionLabel(boards.b?.name)],['overlay','Compare'],['split','Side by side']].filter(([m])=>['overlay','split'].includes(m)?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
+          {comparable&&actualMode!=='art'&&<p className="comparison-sources"><strong>Baseline</strong> {boards.a.name} <span>→</span> <strong>Candidate</strong> {boards.b.name}</p>}
+          {board?<Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} cameraBounds={cameraBounds} old={actualMode==='overlay'?boards.a:null} sideBySide={split?boards.a:null} baselinePins={split&&annotations?revisionPins('a'):[]} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?[]:pins} onSelect={(ref,baseline)=>pick(ref,'',baseline)}/>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
+          <div className="viewer-footer">{net&&<span>Highlighted net: {net} <button onClick={()=>setNet('')}>Clear net</button></span>}{board?.format==='kicad'&&<label><input type="checkbox" checked={annotations} onChange={e=>setAnnotations(e.target.checked)}/>Comments on canvas</label>}{(actualMode==='overlay'||split)&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span><label><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Focus changes</label></>}
             <details><summary>Layers and fabrication</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
-              <div className="layerbar">{Object.entries(layerNames).map(([k,label])=><label key={k}><input type="checkbox" checked={layers[k]} onChange={e=>setLayers({...layers,[k]:e.target.checked})}/>{label}</label>)}</div>
+              <LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer}/>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details>
           </div>
 
@@ -188,7 +213,7 @@ function Review({issueKey,startImport=false}) {
         <div className="inspection-column"><button className="panel-toggle" aria-expanded={!panelCollapsed} aria-controls="workspace-panel" onClick={()=>setPanelCollapsed(v=>!v)}>{panelCollapsed?'Show panel':'Hide panel'}</button><aside hidden={panelCollapsed} className="inspection-panel" id="workspace-panel" role="tabpanel" aria-labelledby={'workspace-tab-'+activeTab}>
           {activeTab==='Viewer'&&<><h2>Inspector</h2>{selectedDetails||<p className="muted">Select a component on the board, or open Components to search by reference.</p>}</>}
           {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2>{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div><div className="filters"><input aria-label="Search changes" placeholder="Search references, values or nets" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
-          {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2></div><input className="component-search" aria-label="Search components" placeholder="Find reference, value or footprint" value={componentSearch} onChange={e=>setComponentSearch(e.target.value)}/>{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=><tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref)}>{c.ref}</button></td><td>{c.value}</td><td>{c.footprint}</td></tr>)}</tbody></table>:<p className="muted">Fabrication artwork has no component records.</p>}{components.length>0&&!filteredComponents.length&&<p>No matching components.</p>}</>}
+          {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2>{components.length>0&&<button onClick={()=>downloadBlob(new Blob([bomCsv(inspectionBoard)],{type:"text/csv;charset=utf-8"}),inspectionBoard.name+"-bom.csv")}>Export BOM CSV</button>}</div><input className="component-search" aria-label="Search components" placeholder="Find reference, value, footprint or net" value={componentSearch} onChange={e=>setComponentSearch(e.target.value)}/>{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=><tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref,'',split&&inspectBaseline)}>{c.ref}</button></td><td>{c.value}</td><td>{c.footprint}</td></tr>)}</tbody></table>:<p className="muted">Fabrication artwork has no component records.</p>}{components.length>0&&!filteredComponents.length&&<p>No matching components.</p>}</>}
           {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><small>{openCount} open / {comments.length} comments</small></div>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">No comments yet.</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Associated Jira work</h3><LinkedWork items={work}/><button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>{workMode&&<div className="actions"><button onClick={()=>openTask()}>Create issue</button><button onClick={()=>setWorkMode('link')}>Link existing</button></div>}{workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected||'BOARD'}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)}/></label><button disabled={!!busy}>Link issue</button></form>}{(general.length>0||data.legacyPins?.length>0)&&<details><summary>General Jira work and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{data.legacyPins?.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
           {activeTab==='Files'&&<><ImportDrawer inline data={{...data,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details></>}
           {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
@@ -206,7 +231,7 @@ function changeTitle(c) {
   return c.field+' changed';
 }
 function Hub() {
-  const [data,setData]=useState(null),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),
+  const [data,setData]=useState(null),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),[inspectBaseline,setInspectBaseline]=useState(false),
     [adding,setAdding]=useState(false),[issue,setIssue]=useState(''),[issueQuery,setIssueQuery]=useState(''),[error,setError]=useState('');
   const [issueResults,setIssueResults]=useState([]);
   useEffect(()=>{if(!adding || !issueQuery.trim()){setIssueResults([]);return;}let active=true;const timer=setTimeout(()=>call('search-review-issues',{query:issueQuery}).then(r=>{if(active)setIssueResults(r)}).catch(e=>{if(active)setError(e.message)}),300);return ()=>{active=false;clearTimeout(timer)};},[adding,issueQuery]);

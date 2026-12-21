@@ -82,18 +82,26 @@ function paintPad(ctx, stamp, x, y) {
   else ctx.drawImage(stamp.canvas, stamp.x, stamp.y, stamp.w, stamp.h);
   ctx.restore();
 }
+const scratchSurfaces = new WeakMap();
 export function drawGerber(ctx, layer, color) {
-  const surface = document.createElement('canvas');
-  surface.width = ctx.canvas.width;
-  surface.height = ctx.canvas.height;
+  let surface = scratchSurfaces.get(ctx.canvas);
+  if (!surface) {
+    surface = document.createElement('canvas');
+    scratchSurfaces.set(ctx.canvas, surface);
+  }
+  if (surface.width !== ctx.canvas.width) surface.width = ctx.canvas.width;
+  if (surface.height !== ctx.canvas.height) surface.height = ctx.canvas.height;
   const g = surface.getContext('2d');
+  g.resetTransform();
+  g.globalCompositeOperation = 'source-over';
+  g.clearRect(0, 0, surface.width, surface.height);
   g.setTransform(ctx.getTransform());
   g.scale(layer.scale, -layer.scale);
   g.strokeStyle = color;
   g.fillStyle = color;
   g.lineCap = 'round';
   g.lineJoin = 'round';
-  const padColor = ['F.Cu', 'B.Cu', 'In.Cu'].includes(layer.layer) ? '#f2c94c' : color;
+  const padColor = /\.Cu$/.test(layer.layer) ? '#f2c94c' : color;
   const tools = new Map();
   let offsets = [[0, 0]];
   for (const cmd of layer.commands) {

@@ -142,7 +142,7 @@ test('single attached board supports summary and caller-visible health before an
   assert.equal((await api.task(base, ctx)).parent, issue.key);
 });
 test('Gerber-only multi-file review includes solder mask and Excellon hits, and all tools handle missing components', async () => {
-  const a = attach('fabrication.gts', await sample('PowerCtrl_Profile.gko'));
+  const a = attach('fabrication.gts', await readFile(new URL('./fixtures/fabrication/mask.gbr', import.meta.url)));
   const b = attach(
     'drilled.drl',
     Buffer.from('M48\nMETRIC,TZ,000.000\nT01C0.800\n%\nT01\nX001000Y002000\nM30\n'),
@@ -150,13 +150,13 @@ test('Gerber-only multi-file review includes solder mask and Excellon hits, and 
   const review = await openReview((await panel('import', { art: [a, b] })).data);
   assert.deepEqual(
     review.boards.art.layers.map((l) => l.layer),
-    ['Mask', 'Drill'],
+    ['F.Mask', 'Drill'],
   );
   const summary = await api.summary(base, ctx);
   assert.equal(summary.componentCount, 0);
   assert.deepEqual(
     summary.layers.map((l) => l.layer),
-    ['Mask', 'Drill'],
+    ['F.Mask', 'Drill'],
   );
   assert.equal((await api.health(base, ctx)).affected.length, 0);
   assert.equal((await api.diff(base, ctx)).code, 'TWO_REVISIONS_REQUIRED');

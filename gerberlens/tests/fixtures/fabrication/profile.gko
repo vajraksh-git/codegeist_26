@@ -1,0 +1,12 @@
+G04 40 x 20 mm manufacturing test outline*
+%FSLAX36Y36*%
+%MOMM*%
+%TF.FileFunction,Profile,NP*%
+%ADD10C,0.10*%
+D10*
+X0Y0D02*
+X40000000Y0D01*
+X40000000Y20000000D01*
+X0Y20000000D01*
+X0Y0D01*
+M02*

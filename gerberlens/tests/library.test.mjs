@@ -101,7 +101,8 @@ test('incrementally stacks separate mixed-source fabrication layers while preser
     ['904', 'Power.G2'],
   ]) {
     assert.ok(fileLabel(name));
-    const bytes = libraryFiles.get('att13').bytes;
+    // A filename-only RS-274X export must not carry a contradictory X2 profile attribute.
+    const bytes = Buffer.from(libraryFiles.get('att13').bytes.toString().replace(/%TF\.FileFunction,[^*]+\*%/i, ''));
     files.set(id, bytes);
     issue.fields.attachment.push({ id, filename: name, size: bytes.length });
     await data('append-upload', { art: id });
@@ -116,7 +117,7 @@ test('incrementally stacks separate mixed-source fabrication layers while preser
   assert.equal(result.diff.length, 4);
   assert.deepEqual(
     result.boards.art.layers.map((l) => l.layer),
-    ['Edge.Cuts', 'B.Cu', 'In.Cu', 'F.Cu', 'In.Cu'],
+    ['Edge.Cuts', 'B.Cu', 'In1.Cu', 'F.Cu', 'In2.Cu'],
   );
   const changed = await data('importFromConfluence', { pageId: '71', gerberAttachmentIds: [] });
   assert.equal(changed.selection.art.length, 4);

@@ -19,6 +19,10 @@ async function parseLayer(name, bytes) {
     throw Error(name + ' is missing an Excellon drill header.');
   if (!drill && !/%(?:FS|MO|ADD)/i.test(source))
     throw Error(name + ' is missing an RS-274X parameter block.');
+  if (drill && !/^(?:METRIC|INCH|M71|M72)\b|^;FORMAT=.*\/\s*(?:metric|inch)\s*\//im.test(source))
+    throw Error(name + ' must declare Excellon coordinate units.');
+  if (!drill && !/%MO(?:MM|IN)\*%|G7[01]\*/i.test(source))
+    throw Error(name + ' must declare Gerber coordinate units.');
   // The plotter expands step-repeat locations. Bound that work before passing it a file.
   for (const match of source.matchAll(/%SRX(\d+)Y(\d+)/gi)) {
     if (Number(match[1]) * Number(match[2]) > 256) throw Error('Gerber step-repeat exceeds 256 images.');
@@ -27,6 +31,12 @@ async function parseLayer(name, bytes) {
     plotter = createGerberPlotter();
   const commands = [],
     warnings = new Set();
+  // Integer drill coordinates need an explicit digit format for reliable measurements.
+  const hasIntegerDrillCoordinates = drill && /[XY][+-]?\d+(?![\d.])/.test(source.replace(/^;.*$/gm, ''));
+  const explicitDrillFormat = /^(?:METRIC|INCH)[^\r\n]*,0+\.0+|^;FILE_FORMAT=\d:\d|^;FORMAT=\{\d:\d\//m.test(source);
+  const explicitSuppression = /^(?:METRIC|INCH|M71|M72),[LT]Z\b|^;FORMAT=.*\b(?:leading|trailing|keep)\b/m.test(source);
+  const coordinatesVerified = !hasIntegerDrillCoordinates || (explicitDrillFormat && explicitSuppression);
+  if (!coordinatesVerified) warnings.add('Integer drill coordinates lack an explicit format or zero suppression. Measurements unavailable.');
   const warn = (w) => {
     if (warnings.size < 8) warnings.add(w.message);
   };
@@ -34,35 +44,49 @@ async function parseLayer(name, bytes) {
   plotter.on('warning', warn);
   let size;
   // File/aperture/object attributes are metadata. Read FileFunction below and send artwork commands to the plotter.
-  const artwork = source.replace(/%T(?:F|A|O|D)[^%*]*\*%/g, '');
+  const artwork = drill ? source : source.replace(/%([^%]*)%/g, (_, block) => {
+    const commands = block.split('*').filter(command => !/^\s*T[FAOD]/i.test(command)).join('*');
+    return commands.trim() ? '%' + commands + '%' : '';
+  });
   // Both tracespace builds expose the same stream interface in Node and the browser.
   await new Promise((resolve, reject) => {
     parser.once('error', reject);
     plotter.once('error', reject);
     plotter.on('data', (cmd) => {
       if (cmd.type === 'size') size = cmd;
-      else commands.push(cmd);
+      else if (commands.length < 250000) commands.push(cmd);
+      else {
+        reject(Error(name + ' exceeds the supported artwork command limit.'));
+        parser.destroy();
+        plotter.destroy();
+      }
     });
     plotter.once('end', resolve);
     parser.pipe(plotter);
     parser.end(artwork);
   });
-  if (!size?.box.every(Number.isFinite)) throw Error(name + ' has no plottable Gerber geometry.');
+  if (!size?.box?.every(Number.isFinite) || !['in', 'mm'].includes(size.units))
+    throw Error(name + ' has no plottable geometry with known units.');
   const scale = size.units === 'in' ? 25.4 : 1;
   const [x, y, u, v] = size.box.map((n) => n * scale);
-  const layer = layerKind(name, source.match(/TF\.FileFunction,([^*]+)/i)?.[1]) || 'F.Cu';
-  return { name, layer, scale, commands, bounds: [x, -v, u, -y], warnings: [...warnings] };
+  if ([x, y, u, v].some(n => Math.abs(n) > 100000) || x > u || y > v)
+    throw Error(name + ' has invalid or excessively large geometry.');
+  const functionAttribute = source.match(/TF\.FileFunction,([^*]+)/i)?.[1].trim() ||
+    source.match(/^;\s*#@!\s*TF\.FileFunction,([^\r\n*]+)/im)?.[1].trim() ||
+    ({ PLATED: 'Plated', NON_PLATED: 'NonPlated' })[source.match(/^;TYPE=(PLATED|NON_PLATED)\b/m)?.[1]] || '';
+  const layer = layerKind(name, functionAttribute) || 'Unknown';
+  return { name, layer, scale, commands, bounds: [x, -v, u, -y], coordinatesVerified, warnings: [...warnings] };
 }
 export async function parseFile(name, bytes) {
   if (bytes.length > MAX_FILE) throw Error(name + ' exceeds the 12 MiB import limit.');
   if (isBoard(name)) return parseKiCad(new TextDecoder().decode(bytes), name);
   let entries;
   if (/\.zip$/i.test(name)) {
-    let total = 0,
-      count = 0;
+    let total = 0, count = 0, archiveEntries = 0;
     entries = Object.entries(
       unzipSync(bytes, {
         filter: (entry) => {
+          if (++archiveEntries > 512) throw Error('ZIP contains too many entries.');
           if (!isArtwork(entry.name) || entry.name.startsWith('__MACOSX/')) return false;
           total += entry.originalSize;
           if (++count > 32 || total > MAX_FILE)
@@ -74,6 +98,8 @@ export async function parseFile(name, bytes) {
   } else if (isArtwork(name)) entries = [[name, bytes]];
   else throw Error('Unsupported hardware file: ' + name);
   if (!entries.length) throw Error('No supported Gerber layers in ' + name);
+  if (entries.reduce((total, [, data]) => total + data.length, 0) > MAX_FILE)
+    throw Error('Extracted fabrication data exceeds 12 MiB.');
   const layers = [];
   for (const [filename, data] of entries) layers.push(await parseLayer(filename, data));
   return {

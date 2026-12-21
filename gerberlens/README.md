@@ -2,6 +2,16 @@
 
 GerberLens is a PCB viewer for inspecting KiCad and fabrication files, comparing revisions, and collaborating through Jira. Open **GerberLens** in your Jira project and choose an existing board or use Import PCB on a Jira issue. A single PCB file opens directly in Viewer. Add another revision only when a comparison is useful.
 
+## Viewer controls
+
+- Drag to pan, scroll to zoom around the pointer, and use **Fit** to frame the board. **Reset view** returns to the top at fit scale. **Full view** opens browser fullscreen when available and expands within the app frame otherwise. [Atlassian Forge iframe capabilities](https://developer.atlassian.com/platform/forge/custom-ui/iframe/)
+- **Bottom** mirrors the board geometrically. Coordinates and signed X/Y measurement offsets retain the source axis convention. Select **Measure**, click two points, and use Escape to clear the tool. Units can be switched between millimeters and inches.
+- Open **Layers and fabrication** to show, hide, isolate or correct individual artwork layers. X2 file-function attributes take precedence over filenames. The viewer keeps visibility and manual corrections during app navigation. Corrections are viewing preferences for the current session.
+- In **Components**, search by reference, value, footprint or net. Open a pin's net to highlight connected KiCad pads and copper. **Export BOM CSV** groups the extracted component records for the inspected revision. **PNG** captures the current camera, orientation and visible layers. Use **Comments on canvas** to control whether comment markers appear in the image.
+- **Compare** overlays the exact baseline and candidate. **Side by side** gives both revisions the same scale and shares pan and zoom. Selecting a change preserves the camera. **Locate** centers the chosen component. **Focus changes** dims other geometry.
+
+Native KiCad PCB, Gerber RS-274X and X2 artwork, Excellon `.drl` and fabrication ZIPs use the existing parser stack. Gerber exposes geometry without component or net inference. Excellon integer coordinates without a declared digit format and zero suppression remain viewable, with measurement disabled while that layer is visible. Plating names come from source metadata or explicit filename conventions. Gerber geometry and drills must share a source coordinate origin to align.
+
 The workspace has five tabs:
 
 - **Viewer** — inspect geometry and select components without moving the camera. Use Locate to center a selected part.

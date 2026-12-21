@@ -30,7 +30,7 @@ function tree(source) {
 }
 function number(v) {
   const n = Number(v);
-  if (!Number.isFinite(n)) throw Error('Invalid coordinate in KiCad geometry.');
+  if (v === '' || v == null || !Number.isFinite(n) || Math.abs(n) > 100000) throw Error('Invalid coordinate in KiCad geometry.');
   return n;
 }
 const xy = (n) => [number(n?.[1]), number(n?.[2])];
@@ -140,13 +140,20 @@ export function bounds(points) {
 export function parseKiCad(source, name) {
   const root = tree(source.replace(/^\uFEFF/, ''));
   const nets = new Map(children(root, 'net').map((n) => [n[1], n[2]]));
+  const copperLayers = (child(root, 'layers') || []).filter(n => Array.isArray(n) && /\.Cu$/.test(n[1])).map(n => n[1]);
+  if (!copperLayers.length) copperLayers.push('F.Cu', 'B.Cu');
+  const netName = (node) => {
+    const net = child(node, 'net');
+    if (!net) return '';
+    return net[2] ?? nets.get(net[1]) ?? (/^\d+$/.test(net[1]) ? '' : net[1]);
+  };
   const graphics = [],
     components = [],
     seen = new Set(),
     warnings = new Set();
   const addGraphic = (n, transform) => {
     const shape = graphic(n, transform);
-    if (shape) graphics.push(shape);
+    if (shape) graphics.push({ ...shape, net: netName(n) });
     else if (value(n, 'layer') === 'Edge.Cuts') throw Error('Unsupported Edge.Cuts primitive ' + n[0] + '.');
   };
   for (const n of root.filter(Array.isArray)) {
@@ -171,8 +178,8 @@ export function parseKiCad(source, name) {
       const pads = children(n, 'pad').map((p) => {
         const place = child(p, 'at'),
           [px, py] = world(xy(place)).map(rounded);
-        const [w, h] = xy(child(p, 'size')),
-          net = child(p, 'net');
+        const [w, h] = xy(child(p, 'size'));
+        if (w <= 0 || h <= 0) throw Error('Invalid pad dimensions.');
         const hole = child(p, 'drill');
         const drill = Number(hole?.[hole[1] === 'oval' ? 2 : 1]) || 0;
         return {
@@ -185,7 +192,7 @@ export function parseKiCad(source, name) {
           h,
           angle: number(place[3] ?? 0),
           layers: child(p, 'layers')?.slice(1) || [],
-          net: net?.[2] ?? nets.get(net?.[1]) ?? net?.[1] ?? '',
+          net: netName(p),
           function: value(p, 'pinfunction'),
           drill,
           drillHeight: hole?.[1] === 'oval' ? number(hole[3]) : drill,
@@ -206,8 +213,12 @@ export function parseKiCad(source, name) {
     } else if (/^gr_(line|rect|circle|poly|arc|curve)$/.test(n[0]) || ['segment', 'arc'].includes(n[0]))
       addGraphic(n);
     else if (n[0] === 'via') {
+      const endpoints = child(n, 'layers')?.slice(1) || ['F.Cu', 'B.Cu'];
+      const first = copperLayers.indexOf(endpoints[0]), last = copperLayers.indexOf(endpoints.at(-1));
       graphics.push({
         layer: '*.Cu',
+        layers: first >= 0 && last >= 0 ? copperLayers.slice(Math.min(first,last), Math.max(first,last)+1) : endpoints,
+        net: netName(n),
         points: [xy(child(n, 'at'))],
         width: number(value(n, 'size')),
         drill: number(value(n, 'drill', 0)),
@@ -216,7 +227,7 @@ export function parseKiCad(source, name) {
       for (const poly of children(n, 'filled_polygon')) {
         const points = children(child(poly, 'pts'), 'xy').map(xy);
         if (points.length)
-          graphics.push({ layer: value(poly, 'layer', value(n, 'layer')), points, fill: true, width: 0 });
+          graphics.push({ layer: value(poly, 'layer', value(n, 'layer')), points, fill: true, width: 0, net: value(n, 'net_name', netName(n)) });
       }
     }
   }
@@ -226,5 +237,5 @@ export function parseKiCad(source, name) {
     bounds([...graphics.flatMap((g) => g.points), ...components.map((c) => [c.x, c.y])]);
   if (!box) throw Error('This KiCad board contains no supported geometry.');
   if (!edges.length) warnings.add('No Edge.Cuts geometry. Dimensions use artwork extents.');
-  return { name, format: 'kicad', bounds: box, components, graphics, warnings: [...warnings] };
+  return { name, format: 'kicad', bounds: box, components, graphics, copperLayers, warnings: [...warnings] };
 }

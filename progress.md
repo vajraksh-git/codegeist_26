@@ -192,3 +192,30 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - Deployed development version 5.0.0 and successfully upgraded the Jira installation on one-atlas-gztm.atlassian.net (read:jira-user scope). Forge reported Runs on Atlassian eligibility.
 - Live PD-7: verified GerberLens branding, Back, Viewer default, all five tabs, eight MotorCtrl changes including both U1 net changes, searchable components, and contextual Rovo launch under the GerberLens name. Posted a clearly labeled development note and converted it to PD-20; Jira displayed To Do after refresh, with the comment preserved. Standalone Rev B disabled Changes and had zero associated work/comments; reopening the original pair restored the review history. Existing PD-5, PD-7 and PD-9 remain accessible.
 - Actual native Rovo chat invoked Get board summary and Get board activity. At the narrow 774 px live browser width, the native Jira overlay covered part of the board; local responsive checks passed. Final Rovo response, authenticated external MCP execution, new-site install and newly uploaded live files were not retested. Production deployment remains pending.
+
+## Phase 4 — PCB viewer controls and fabrication inspection
+
+### Inventory before implementation
+
+| Area | Implemented | Partial | Missing |
+| --- | --- | --- | --- |
+| Navigation | Pointer pan, cursor-centered wheel zoom, Fit and zoom percentage | Fit doubled as reset | Bottom mirror, full view, coordinate readout, units, measurement and Escape |
+| Layers | Basic visibility toggles | One toggle per broad category grouped some different layers together | Per-file visibility, isolate, show/hide all, manual classification and view preferences |
+| Components | KiCad reference, value, footprint, position and pad/net details | Search skipped nets, highlight only marked the component | Rotation display, net highlight and extracted BOM export |
+| Comparison | Baseline, candidate, overlay, deterministic changes, filters, Locate and Focus changes | Short revision labels, outline-only changes lacked a strong selection cue | Shared-scale synchronized side-by-side view |
+| File handling | KiCad, RS-274X, fabrication ZIP limits | X2 classification favored filename suffixes, Excellon geometry had no plating or measurement reliability indication | Attribute-first classification, explicit ambiguous-layer handling and stronger coordinate checks |
+| Export | — | — | Current-view PNG and BOM CSV |
+
+### Implemented
+
+- Top and mirrored bottom view share inverse source-coordinate transforms. Fit, Reset view, full view, relative zoom, coordinates, units, two-point distance and signed offsets all use the same camera math.
+- Individual KiCad layers and fabrication files can be grouped, shown, hidden and isolated. Local preferences survive board navigation. Gerber X2 attributes have priority, and manual display corrections apply to the current fabrication source set.
+- Search includes KiCad nets. Pin details highlight declared net geometry and pads. CSV exports extracted BOM rows. PNG reproduces the visible layers, camera and optional comment markers.
+- Added synchronized side-by-side comparison alongside baseline, candidate and overlay. Clicking changes highlights without panning. Both full revision filenames are shown. PCB revision and Jira association records are reused.
+- ZIP and geometry limits were strengthened. Excellon with explicit units but ambiguous integer format remains preview-only for measurement. Plated and non-plated files align in fixture tests using the same origin and normalized millimeters. Existing parser dependencies `gerber-parser` 4.2.7, `gerber-plotter` 4.2.8, and `fflate` 0.8.4 declare MIT licenses. No new dependencies or file extensions.
+
+### Phase 4 verification
+
+- 48/48 Node tests passed. Fixtures cover mixed millimeter/inch Gerber and plated/non-plated drill alignment, rotated KiCad components, invalid files, ZIP limits, and a known 3–4–5 measurement.
+- The built application passed the browser suite for measured distances, synchronized comparison coordinates, fullscreen, PNG and CSV downloads, layer isolation and correction, net selection, existing Jira workflows and CSP.
+- Vite production build and Forge lint passed. The development deployment uses the existing app identity and permissions.
