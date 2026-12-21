@@ -1,4 +1,3 @@
-const rank = { none: 0, done: 1, open: 2, active: 3, blocker: 4 };
 const round = (n) => Math.round(n * 10000) / 10000;
 function pinMap(c) {
   const pins = new Map();
@@ -22,7 +21,7 @@ function outline(board) {
   }
   return [...segments].sort();
 }
-export function diffBoards(a, b, allInterfaces = false) {
+export function diffBoards(a, b) {
   if (!a || !b || a.format !== 'kicad' || b.format !== 'kicad') return [];
   const map = (board) => new Map(board.components.map((c) => [c.ref, c]));
   const old = map(a),
@@ -34,8 +33,8 @@ export function diffBoards(a, b, allInterfaces = false) {
     field,
     before,
     after,
-    kind = type === 'MECHANICAL' && ref !== 'BOARD' ? 'moved' : 'modified',
-  ) => changes.push({ type: type + '_IMPACT', ref, field, before, after, kind });
+    kind = type === 'POSITION' || type === 'ORIENTATION' ? 'moved' : 'modified',
+  ) => changes.push({ type, ref, field, before, after, kind });
   for (const ref of [...new Set([...old.keys(), ...next.keys()])].sort((a, b) =>
     a.localeCompare(b, 'en', { numeric: true }),
   )) {
@@ -43,7 +42,7 @@ export function diffBoards(a, b, allInterfaces = false) {
       y = next.get(ref);
     if (!x || !y) {
       add(
-        'PROCUREMENT',
+        'COMPONENT',
         ref,
         'Component',
         x?.value ?? 'Absent',
@@ -53,29 +52,29 @@ export function diffBoards(a, b, allInterfaces = false) {
       continue;
     }
     for (const field of ['value', 'part', 'footprint'])
-      if (x[field] !== y[field]) add('PROCUREMENT', ref, field, x[field], y[field]);
-    if (allInterfaces || /^(U|IC)\d/i.test(ref)) {
+      if (x[field] !== y[field]) add(field.toUpperCase(), ref, field, x[field], y[field]);
+    {
       const u = pinMap(x),
         v = pinMap(y);
       for (const pin of [...new Set([...u.keys(), ...v.keys()])].sort((a, b) =>
         a.localeCompare(b, 'en', { numeric: true }),
       )) {
         if (u.get(pin) !== v.get(pin))
-          add('FIRMWARE', ref, 'Pin ' + pin, u.get(pin) ?? 'Absent', v.get(pin) ?? 'Absent');
+          add('CONNECTION', ref, 'Pin ' + pin, u.get(pin) ?? 'Absent', v.get(pin) ?? 'Absent');
       }
     }
-    if (allInterfaces || /^(J|P|H|MH|CN)\d/i.test(ref) || /mountinghole|connector/i.test(y.footprint)) {
+    {
       const movement = round(Math.hypot(x.x - y.x, x.y - y.y));
       if (movement)
         add(
-          'MECHANICAL',
+          'POSITION',
           ref,
           'Position · ' + movement + ' mm',
           [x.x, x.y].join(', '),
           [y.x, y.y].join(', '),
         );
       if ((x.rotation - y.rotation) % 360 || x.layer !== y.layer)
-        add('MECHANICAL', ref, 'Orientation', x.rotation + '° ' + x.layer, y.rotation + '° ' + y.layer);
+        add('ORIENTATION', ref, 'Orientation', x.rotation + '° ' + x.layer, y.rotation + '° ' + y.layer);
     }
   }
   const beforeEdges = new Set(outline(a)),
@@ -87,7 +86,7 @@ export function diffBoards(a, b, allInterfaces = false) {
       edges.length
         ? edges.length + ' segments · ' + edges[0].replace('/', ' → ') + ' mm'
         : 'No changed segments';
-    add('MECHANICAL', 'BOARD', 'Edge.Cuts geometry', evidence(removed), evidence(added));
+    add('OUTLINE', 'BOARD', 'Edge.Cuts geometry', evidence(removed), evidence(added));
   }
   return changes;
 }
@@ -96,31 +95,6 @@ export function adfText(node) {
   if (!node) return '';
   if (node.type === 'text') return node.text || '';
   return (node.content || []).map(adfText).join(node.type === 'paragraph' ? '' : ' ');
-}
-// Legacy heuristic retained for historical regression coverage only. Runtime activity uses explicit associations.
-export function mapHealth(components, issues, { includeUnmatched = false } = {}) {
-  const refs = new Map(components.map((c) => [c.ref.toUpperCase(), c.ref]));
-  const byRef = Object.create(null),
-    linked = [];
-  for (const issue of issues) {
-    const f = issue.fields,
-      words = (f.summary + ' ' + adfText(f.description)).toUpperCase().match(/[A-Z0-9_]+/g) || [];
-    const matches = [...new Set(words.map((word) => refs.get(word)).filter(Boolean))];
-    if (!matches.length && !includeUnmatched) continue;
-    const category = f.status?.statusCategory?.key;
-    const urgent =
-      /^(bug|blocker)$/i.test(f.issuetype?.name) || /^(highest|blocker|critical)$/i.test(f.priority?.name);
-    const state =
-      category === 'done' ? 'done' : category === 'indeterminate' ? 'active' : urgent ? 'blocker' : 'open';
-    const ticket = { key: issue.key, summary: f.summary, status: f.status?.name, state, refs: matches };
-    linked.push(ticket);
-    for (const ref of matches) {
-      const cell = (byRef[ref] ||= { state: 'none', keys: [] });
-      if (rank[state] > rank[cell.state]) cell.state = state;
-      cell.keys.push(issue.key);
-    }
-  }
-  return { byRef, linked, blockers: linked.filter((t) => t.state === 'blocker').length };
 }
 export function boardSummary(board, pins) {
   const [x, y, u, v] = board.bounds;

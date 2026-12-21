@@ -1,2 +1,5 @@
-# Hardware comparison
-GerberLens helps Jira collaborators inspect actual PCB revision changes and connect them to their existing engineering work. The board library opens one comparison workspace with objective change categories, a searchable change list, actual PCB geometry and contextual component details. The user explicitly chooses to create or link Jira work. The revision pair and source hashes define provenance. Rovo explains detected facts, actual Jira or Confluence facts and possible relationships requiring human investigation. Historic review records and existing agent/tool keys remain available.
+# GerberLens PCB Viewer
+
+GerberLens opens KiCad and fabrication files in Jira. A single file is sufficient. Viewer, Changes, Components, Activity and Files provide geometry inspection, exact ordered revision comparison, component search, spatial discussions and explicitly associated Jira work. Selecting a component highlights it without moving the camera. Users choose when to create or link tasks.
+
+Board identity and source content hashes establish provenance. Existing historical records and registered tool keys remain available. The app supplies observed engineering changes and actual Jira statuses; users decide their significance. Fresh installations start empty.

@@ -164,7 +164,7 @@ test('Gerber-only multi-file review includes solder mask and Excellon hits, and 
 });
 
 test('read actions return exact comparison identity and focused component evidence, reject stale context', async () => {
-  await panel('sample');
+  await panel('fixture-import');
   const diff = await api.diff(base, ctx);
   assert.ok(diff.comparison?.a && diff.comparison?.b);
   assert.ok(diff.invocationId);

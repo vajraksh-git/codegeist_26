@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { zipSync, strToU8 } from 'fflate';
 import { parseFile, MAX_FILE } from '../src/pcb/import.mjs';
 import { parseKiCad } from '../src/pcb/kicad.mjs';
-import { diffBoards, mapHealth, boardSummary } from '../src/pcb/review.mjs';
+import { diffBoards, boardSummary } from '../src/pcb/review.mjs';
 
 const sample = (name) => readFile(new URL('../samples/' + name, import.meta.url));
 const load = async (rev) => {
@@ -23,10 +23,10 @@ test('real sample geometry, BOM and every cross-team change', () => {
   assert.deepEqual(
     diffBoards(a, b).map((d) => [d.type, d.ref, d.field, d.before, d.after]),
     [
-      ['PROCUREMENT_IMPACT', 'C12', 'Component', 'Absent', '1uF'],
-      ['MECHANICAL_IMPACT', 'J1', 'Position · 2.5 mm', '9, 24', '11.5, 24'],
-      ['PROCUREMENT_IMPACT', 'R14', 'value', '10k', '4.7k'],
-      ['FIRMWARE_IMPACT', 'U1', 'Pin 14', 'PA2', 'PA5'],
+      ['COMPONENT', 'C12', 'Component', 'Absent', '1uF'],
+      ['POSITION', 'J1', 'Position · 2.5 mm', '9, 24', '11.5, 24'],
+      ['VALUE', 'R14', 'value', '10k', '4.7k'],
+      ['CONNECTION', 'U1', 'Pin 14', 'PA2', 'PA5'],
     ],
   );
   assert.deepEqual(diffBoards(a, a), []);
@@ -85,37 +85,4 @@ test('Gerber strokes, inches, modal coordinates, flashes, region, ZIP filtering 
   await assert.rejects(parseFile('empty.zip', zipSync({ 'readme.txt': inch })), /No supported/);
   await assert.rejects(parseFile('bad.gbr', strToU8('oops')), /RS-274X/);
   await assert.rejects(parseFile('big.gbr', Buffer.alloc(MAX_FILE + 1)), /limit/);
-});
-test('health uses whole designators, Jira rich text, category precedence and unique blocker counts', () => {
-  const issue = (key, summary, category, type, description) => ({
-    key,
-    fields: {
-      summary,
-      description,
-      status: { statusCategory: { key: category }, name: category },
-      issuetype: { name: type },
-    },
-  });
-  const rich = {
-    type: 'doc',
-    content: [
-      {
-        type: 'paragraph',
-        content: [
-          { type: 'text', text: 'Inspect r' },
-          { type: 'text', text: '14' },
-        ],
-      },
-    ],
-  };
-  const health = mapHealth(b.components, [
-    issue('HW-1', 'U10 GPIO', 'new', 'Bug'),
-    issue('HW-2', 'U1 and J1', 'new', 'Bug', rich),
-    issue('HW-3', 'U1', 'done', 'Bug'),
-    issue('HW-4', 'J2', 'indeterminate', 'Task'),
-  ]);
-  assert.equal(health.blockers, 1);
-  assert.deepEqual(health.byRef.U1, { state: 'blocker', keys: ['HW-2', 'HW-3'] });
-  assert.equal(health.byRef.R14.state, 'blocker');
-  assert.equal(health.byRef.J2.state, 'active');
 });

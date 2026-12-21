@@ -1,6 +1,6 @@
 # Rovo and MCP audit
 
-GerberLens ECO Coordinator (`gerberlens-eco-agent`) and GerberLens PCB MCP (`gerberlens-mcp`) share the same seven Forge handlers. App tag `pcblens`, registered app ID unchanged. Read calls validate the caller's Jira access and selected source visibility. Imported boards use exact stored revision hashes; an unregistered single attachment can be inspected without claiming a registered comparison. All action responses now have an invocation correlation ID. `B` and `C` below are optional `expectedBaseline` and `expectedCandidate` strings; `ref` is `componentRef`. No additional modules or scopes.
+GerberLens (`gerberlens-eco-agent`) and GerberLens PCB MCP (`gerberlens-mcp`) share the same seven Forge handlers. App tag `pcblens`, registered app ID unchanged. Read calls validate the caller's Jira access and selected source visibility. Imported boards use exact stored revision hashes; an unregistered single attachment can be inspected without claiming a registered comparison. All action responses now have an invocation correlation ID. `B` and `C` below are optional `expectedBaseline` and `expectedCandidate` strings; `ref` is `componentRef`. Existing module keys remain unchanged; current scopes are documented in manifest.yml.
 
 | Action / exposed MCP tool | Mode | Inputs | Output and evidence |
 |---|---|---|---|

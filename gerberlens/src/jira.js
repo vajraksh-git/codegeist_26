@@ -1,10 +1,7 @@
-import { adfText } from './pcb/review.mjs';
 import api, { route } from '@forge/api';
-import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { MAX_FILE, supported, isBoard, parseFile, combineArtwork } from './pcb/import.mjs';
 import { readLibraryFile } from './confluence.js';
-import { digest } from './storage.js';
 
 export const uiClient = () => api.asUser();
 export const actionClient = () => api.asApp();
@@ -90,11 +87,6 @@ export async function importAttachments(client, files, input, { includeModels = 
   if (!Object.keys(selection).length) throw Error('Select at least one hardware attachment.');
   return { boards, selection, sources };
 }
-const samples = {
-  a: 'PowerCtrl_RevA.kicad_pcb',
-  b: 'PowerCtrl_RevB.kicad_pcb',
-  art: 'PowerCtrl_Profile.gko',
-};
 export async function attachFiles(client, issue, entries) {
   const boundary = 'gerberlens-' + randomUUID(),
     parts = [];
@@ -117,33 +109,6 @@ export async function attachFiles(client, issue, entries) {
     headers: { 'X-Atlassian-Token': 'no-check', 'Content-Type': 'multipart/form-data; boundary=' + boundary },
     body: Buffer.concat(parts),
   });
-}
-export async function sampleAttachments(client, issue) {
-  const files = filesFor(issue),
-    selection = {},
-    missing = [];
-  for (const [slot, name] of Object.entries(samples)) {
-    const bytes = await readFile('./samples/' + name);
-    let found;
-    for (const candidate of files.filter((f) => f.name === name && f.size === bytes.length)) {
-      if (digest(await readAttachment(client, candidate)) === digest(bytes)) {
-        found = candidate;
-        break;
-      }
-    }
-    if (found) selection[slot] = found.id;
-    else missing.push({ slot, name, bytes });
-  }
-  if (missing.length) {
-    const added = await attachFiles(client, issue, missing);
-    for (const { slot, name } of missing) {
-      const item = added.find((f) => f.filename === name);
-      if (!item) throw Error('Jira did not return the uploaded attachment ' + name);
-      selection[slot] = String(item.id);
-      files.push({ id: String(item.id), name, size: item.size });
-    }
-  }
-  return { selection, files };
 }
 export async function* searchPages(client, jql, fields) {
   let nextPageToken;
@@ -188,31 +153,6 @@ export function projectIssues(client, guard, projectId, includeAttachments = fal
 export function relatedIssues(client,guard,issue) {
   const key=issue.key;
   return visibleIssues(client,guard,'parent = '+key+' OR issue in linkedIssues("'+key+'") ORDER BY key',healthFields);
-}
-// Legacy discovery helper for historical tests only. Runtime activity uses relatedIssues and explicit associations.
-export async function boardIssues(client, guard, issue, filenames, projectRows) {
-  // Both routes use caller-visible Jira results. Direct links can cross project boundaries.
-  const key = issue.key;
-  const [related, candidates] = await Promise.all([
-    relatedIssues(client,guard,issue),
-    projectRows ?? projectIssues(client, guard, issue.fields.project.id),
-  ]);
-  const identifiers = [key, ...filenames].map((name) => name.toLowerCase());
-  const escaped = identifiers.map((value) =>
-    value.replace(/[.*+?^${}()|[\]\\]/g, (character) => '\\' + character),
-  );
-  const exact = new RegExp('(?:^|[^a-z0-9_.-])(?:' + escaped.join('|') + ')(?=$|[^a-z0-9_-])', 'i');
-  const tagged = candidates.filter(({ fields }) => {
-    const words = (fields.summary || '') + ' ' + adfText(fields.description);
-    return (
-      exact.test(words) || (fields.labels || []).some((label) => identifiers.includes(label.toLowerCase()))
-    );
-  });
-  return [
-    ...new Map(
-      [...related, ...tagged].filter((row) => row.key !== key).map((row) => [row.key, row]),
-    ).values(),
-  ];
 }
 export async function createTypes(client, projectId) {
   const types = [];

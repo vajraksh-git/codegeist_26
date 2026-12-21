@@ -7,10 +7,10 @@ import { openReview } from '../src/pcb/open-review.mjs';
 import { api, ctx, issue, files, tasks, calls, panel, reset, configure } from './forge-fixture.mjs';
 beforeEach(async (context) => {
   reset();
-  if (!context.name.startsWith('sample and attachment')) assert.ok((await panel('sample')).data);
+  if (!context.name.startsWith('sample and attachment')) assert.ok((await panel('fixture-import')).data);
 });
 test('sample and attachment import use the same Jira bytes, parser, storage and diff', async () => {
-  const r = await panel('sample');
+  const r = await panel('fixture-import');
   assert.equal(r.error, undefined);
   assert.equal(r.data.files.length, 3);
   assert.ok(r.data.sourcePack);
@@ -24,7 +24,7 @@ test('sample and attachment import use the same Jira bytes, parser, storage and 
   const upload = await panel('import', r.data.selection);
   const openedUpload = await openReview(upload.data);
   assert.deepEqual(openedSample.boards, openedUpload.boards);
-  const retry = await panel('sample');
+  const retry = await panel('fixture-import');
   assert.equal(retry.data.files.length, 3);
   const bad = await panel('import', { a: 'other-issue-attachment' });
   assert.match(bad.error, /valid issue attachment/);
@@ -48,35 +48,6 @@ test('all agent reads enforce visibility and map only caller-visible issue IDs',
   configure({ allow: false });
   assert.match((await api.summary(input, ctx)).error, /404/);
   configure({ allow: true });
-});
-test('board issue matching includes linked work and exact tags without leaking shared designators', async () => {
-  const { boardIssues } = await import('../src/jira.js');
-  const client = {
-    async requestJira(_route, options) {
-      const jql = JSON.parse(options.body).jql;
-      assert.match(jql, /parent = PD-7 OR issue in linkedIssues\("PD-7"\)/);
-      return Response.json({ issues: [{ key: 'OPS-2', fields: { summary: 'Review enclosure' } }] });
-    },
-  };
-  const ticket = (key, summary, labels = []) => ({ key, fields: { summary, labels } });
-  const related = await boardIssues(
-    client,
-    client,
-    { key: 'PD-7' },
-    ['Controller (B).kicad_pcb'],
-    [
-      ticket('PD-6', 'PD-5: U1 pinout'),
-      ticket('PD-8', 'PD-70: U1 pinout'),
-      ticket('PD-9', 'PD-7: U1 pinout'),
-      ticket('PD-10', 'Check U1 on Controller (B).kicad_pcb.'),
-      ticket('PD-11', 'Check J1', ['pd-7']),
-      ticket('PD-7', 'PD-7 design review of U1'),
-    ],
-  );
-  assert.deepEqual(
-    related.map((row) => row.key),
-    ['OPS-2', 'PD-9', 'PD-10', 'PD-11'],
-  );
 });
 test('concurrent spatial pins, safe subtask creation, repeat clicks, resolution and hub', async () => {
   const input = { issueKey: issue.key, componentRef: 'U1', note: 'Verify pin 14', severity: 'warning' };

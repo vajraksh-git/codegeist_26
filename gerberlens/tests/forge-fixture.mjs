@@ -242,8 +242,18 @@ registerHooks({
 });
 const api = await import('../src/index.js');
 const ctx = { principal: { accountId: 'actor-id' } };
-const panel = (functionKey, payload = {}, projectOnly = false) =>
-  api.handler(
+const panel = async(functionKey, payload = {}, projectOnly = false) => {
+  if(functionKey==='fixture-import'){
+    const selection={};
+    for(const [slot,name] of Object.entries({a:'PowerCtrl_RevA.kicad_pcb',b:'PowerCtrl_RevB.kicad_pcb',art:'PowerCtrl_Profile.gko'})){
+      const bytes=await readFile(new URL('../samples/'+name,import.meta.url));
+      let file=issue.fields.attachment.find(f=>f.filename===name&&files.get(f.id)?.equals(bytes));
+      if(!file){const id=String(100+files.size);files.set(id,bytes);file={id,filename:name,size:bytes.length};issue.fields.attachment.push(file);}
+      selection[slot]=file.id;
+    }
+    functionKey='import';payload={...selection,artworkSlot:'b'};
+  }
+  return api.handler(
     {
       call: { functionKey, payload },
       context: {
@@ -254,6 +264,7 @@ const panel = (functionKey, payload = {}, projectOnly = false) =>
     },
     ctx,
   );
+};
 
 export { api, ctx, issue, files, tasks, calls, panel };
 export function configure(options) {

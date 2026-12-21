@@ -387,9 +387,6 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error,i
       )}
       {busy && <p role="status">{String(busy).length > 16 ? busy : 'Saving files…'}</p>}
       <footer>
-        <button className="quiet" onClick={() => onApply('sample',{newBoard})} disabled={busy}>
-          Load sample boards
-        </button>
         {(data.selection || data.stale) && (
           <button
             disabled={busy}

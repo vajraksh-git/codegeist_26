@@ -9,7 +9,6 @@ export const layerNames = {
   'Edge.Cuts': 'Edge Cuts',
   Mask: 'Solder mask openings',
   Drill: 'Drill hits',
-  health: 'Health Heatmap',
 };
 const maskColors = { Green: '#14532d', Black: '#24272d', Blue: '#123f72' };
 const diffColors = { added: '#22c55e', modified: '#f59e0b', moved: '#38bdf8', removed: '#ef4444' };
@@ -22,13 +21,6 @@ const colors = {
   'F.SilkS': '#f8fafc',
   'Edge.Cuts': '#e2e8f0',
   '*.Cu': '#f2c94c',
-};
-export const statusColors = {
-  none: '#73848a',
-  open: '#6bb4e2',
-  done: '#65d289',
-  active: '#f4bb62',
-  blocker: '#ff716f',
 };
 const fabricationOrder = ['B.Cu', 'In.Cu', 'F.Cu', 'Mask', 'F.SilkS', 'Edge.Cuts', 'Drill'];
 const sourceLayer = (l) => (l === 'B.SilkS' ? 'F.SilkS' : l);
@@ -116,14 +108,12 @@ function artwork(ctx, b, toggles, scale) {
     }
   }
 }
-function components(ctx, b, toggles, health, selected, changes, scale, focusChanges) {
+function components(ctx, b, toggles, selected, changes, scale, focusChanges) {
   for (const c of b.components) {
     const [x, y, u, v] = extent(c),
-      state = health?.byRef?.[c.ref]?.state,
       hit = selected === c.ref;
-    const color = toggles.health && state ? statusColors[state] : null;
     const diffColor = diffColors[changes?.get(c.ref)];
-    const accent = hit ? '#ffffff' : diffColor || (hit ? '#ffffff' : color);
+    const accent = hit ? '#ffffff' : diffColor;
     ctx.save();
     if(focusChanges && !diffColor && !hit) ctx.globalAlpha=0.28;
     if (accent) {
@@ -134,15 +124,6 @@ function components(ctx, b, toggles, health, selected, changes, scale, focusChan
       ctx.roundRect(x - 0.7, y - 0.7, u - x + 1.4, v - y + 1.4, 0.55);
       ctx.fill();
       ctx.stroke();
-    }
-    if (color) {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(u + 1, y - 0.9 - 4 / scale);
-      ctx.lineTo(u + 1 + 4 / scale,y - 0.9 + 4 / scale);
-      ctx.lineTo(u + 1 - 4 / scale,y - 0.9 + 4 / scale);
-      ctx.closePath();
-      ctx.fill();
     }
     for (const p of c.pads) {
       if (!p.layers.some((l) => visible(l, toggles))) continue;
@@ -169,7 +150,7 @@ function components(ctx, b, toggles, health, selected, changes, scale, focusChan
       }
       ctx.restore();
     }
-    if (toggles['F.SilkS'] || hit || color || diffColor) {
+    if (toggles['F.SilkS'] || hit || diffColor) {
       const fs = Math.min(2, Math.max(1, 10 / scale));
       ctx.font = '600 ' + fs + 'px monospace';
       ctx.textAlign = 'center';
@@ -181,7 +162,7 @@ function components(ctx, b, toggles, health, selected, changes, scale, focusChan
   }
 }
 function draw(ctx, props, t, rect) {
-  const { board, old, selected, toggles, health, pins, diff } = props,
+  const { board, old, selected, toggles, pins, diff } = props,
     { width: w, height: h } = rect;
   ctx.clearRect(0, 0, w, h);
   const [x, y, u, v] = old
@@ -238,7 +219,7 @@ function draw(ctx, props, t, rect) {
         }
       ctx.restore();
     }
-    components(ctx, board, toggles, health, selected, changed, scale,old && props.focusChanges);
+    components(ctx, board, toggles, selected, changed, scale,old && props.focusChanges);
     const counts = new Map();
     for (const p of pins.filter((p) => !p.resolved)) {
       const c = board.components.find((c) => c.ref === p.componentRef);

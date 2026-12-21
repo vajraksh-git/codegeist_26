@@ -4,7 +4,7 @@ import {panel,reset,issue} from './forge-fixture.mjs';
 
 test('legacy mixed imports require explicit artwork binding and registration retains comments',async()=>{
   reset();
-  const imported=(await panel('sample')).data;
+  const imported=(await panel('fixture-import')).data;
   const kvs=globalThis.fixture.kvs;
   for(const prefix of ['review:','artwork:']){
     const key=prefix+issue.id, row=await kvs.get(key);
@@ -30,7 +30,7 @@ test('independent home issues with matching revision labels retain independent s
   const {saveReview}=await import('../src/storage.js');
   const {parseFile}=await import('../src/pcb/import.mjs');
   const {readFile}=await import('node:fs/promises');
-  const power=(await panel('sample')).data;
+  const power=(await panel('fixture-import')).data;
   const bytes=await readFile(new URL('../samples/PowerCtrl_Profile.gko',import.meta.url));
   const name='TI_fixture_RevB.gko', definition=bytes.toString().replaceAll('X780000','X700000');
   const other={...issue,id:'2002',key:'HW-22'};
@@ -43,22 +43,17 @@ test('independent home issues with matching revision labels retain independent s
   assert.equal(reload.boardId,power.boardId);
   assert.deepEqual(reload.selection,power.selection);
 });
-test('departmental tasks are revision-scoped, repeatable and stale requests fail',async()=>{
-  reset();
-  const imported=(await panel('sample')).data;
-  const expectedComparison={boardId:imported.boardId,a:imported.ids.a,b:imported.ids.b};
-  const input={expectedComparison,departments:['MECHANICAL_IMPACT','FIRMWARE_IMPACT']};
-  const first=await panel('create-review-tasks',input);
-  assert.equal(first.data.length,2);
-  assert.deepEqual((await panel('create-review-tasks',input)).data,first.data);
-  const stale=await panel('create-review-tasks',{...input,expectedComparison:{...expectedComparison,b:'stale'}});
-  assert.match(stale.error,/comparison changed/);
+test('legacy grouped tasks remain visible without exposing automatic task creation',async()=>{
+  reset();const first=(await panel('fixture-import')).data;
+  const identity={boardId:first.boardId,a:first.ids.a,b:first.ids.b};
+  const {hash}=await import('../src/assurance.mjs');
+  await globalThis.fixture.kvs.set('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':LEGACY',{key:'HW-2',refs:['U1'],department:'FIRMWARE_IMPACT'});
+  assert.equal((await panel('live',{expectedComparison:identity})).data.reviewTasks[0].key,'HW-2');
 });
-
 test('status refresh reads metadata without loading source packs or geometry',async()=>{
   reset();
   const {storageReads}=await import('./forge-fixture.mjs');
-  await panel('sample');
+  await panel('fixture-import');
   const kvs=globalThis.fixture.kvs;
   const oldModel=await kvs.get('review:'+issue.id);
   const oldSource=await kvs.get('artwork:'+issue.id);
@@ -74,7 +69,7 @@ test('status refresh reads metadata without loading source packs or geometry',as
 
 test('compact list does not retrieve full source records and retains review identity',async()=>{
   reset();const {storageReads}=await import('./forge-fixture.mjs');
-  const imported=(await panel('sample')).data;
+  const imported=(await panel('fixture-import')).data;
   storageReads.length=0;
   const list=(await panel('hub',{compact:true},true)).data;
   assert.equal(list.boards[0].boardId,imported.boardId);
@@ -84,7 +79,7 @@ test('compact list does not retrieve full source records and retains review iden
 test('link existing Jira work records exact revision evidence and rejects stale writes',async()=>{
   reset();
   const {calls}=await import('./forge-fixture.mjs');
-  const imported=(await panel('sample')).data;
+  const imported=(await panel('fixture-import')).data;
   const expectedComparison={boardId:imported.boardId,a:imported.ids.a,b:imported.ids.b};
   const payload={expectedComparison,componentRef:'U1',targetKey:'HW-2'};
   assert.equal((await panel('link-review-work',payload)).data.key,'HW-2');
@@ -108,7 +103,7 @@ async function success(name,payload={},projectOnly=false) {
 }
 test('ordered comparisons isolate comments and tasks, preserve legacy work and explicitly carry a task forward',async()=>{
   reset();const {api,ctx,tasks}=await import('./forge-fixture.mjs');
-  const first=await success('sample'), forward=identityOf(first);
+  const first=await success('fixture-import'), forward=identityOf(first);
   const comment=await success('pin',{expectedComparison:forward,componentRef:'U1',revision:'b',note:'Forward only',severity:'info'});
   const task=await success('task',{expectedComparison:forward,number:comment.number});
   const linked=await success('link-review-work',{expectedComparison:forward,componentRef:'U1',targetKey:'HW-2'});
@@ -136,7 +131,7 @@ test('ordered comparisons isolate comments and tasks, preserve legacy work and e
   assert.equal(tasks.length,1);assert.equal((await success('panel')).pins[0].note,'Forward only');
 });
 test('adding Rev C preserves earlier revisions; unrelated designs require explicit new board and can reopen original',async()=>{
-  reset();const first=await success('sample');const forward=identityOf(first);
+  reset();const first=await success('fixture-import');const forward=identityOf(first);
   const id=await fixtureFile(issue,'992','PowerCtrl_RevC.kicad_pcb',bytes=>Buffer.from(bytes.toString().replace('(at 11.5 24)','(at 12 24)')));
   assert.match((await panel('append-upload',{a:id,expectedComparison:forward})).error,/Confirm/);
   const third=await success('append-upload',{a:id,expectedComparison:forward,confirmSameBoard:true});
@@ -174,7 +169,7 @@ test('PD-7 and PD-9 independent boards with overlapping refs never share comment
 test('pre-history active metadata and exact legacy work survive migration; changed historical bytes fail closed',async()=>{
   reset();const {api,ctx,files}=await import('./forge-fixture.mjs');
   const kvs=globalThis.fixture.kvs;
-  const first=await success('sample');const forward=identityOf(first),savedId=first.comparisons[0].comparisonId;
+  const first=await success('fixture-import');const forward=identityOf(first),savedId=first.comparisons[0].comparisonId;
   await success('link-review-work',{expectedComparison:forward,componentRef:'U1',targetKey:'HW-2'});
   const {hash}=await import('../src/assurance.mjs');
   const legacyKey='review-work:'+issue.id+':'+hash(JSON.stringify(forward))+':'+hash(JSON.stringify(['HW-2','U1']));
@@ -198,11 +193,19 @@ test('pre-history active metadata and exact legacy work survive migration; chang
 });
 
 test('file selection preview parses but does not replace the active board; optional single-file open preserves history',async()=>{
-  reset();const before=await success('sample'),identity=identityOf(before);
+  reset();const before=await success('fixture-import'),identity=identityOf(before);
   const preview=await success('preview-selection',{selection:{a:before.selection.a}});
   assert.equal(preview.files[0].format,'kicad');assert.ok(preview.files[0].components>0);assert.equal(preview.changes,0);
   assert.deepEqual(identityOf(await success('panel')),identity);
   const id=await fixtureFile(issue,'994','PowerCtrl_RevC.kicad_pcb',bytes=>Buffer.from(bytes.toString().replace('(at 11.5 24)','(at 12 24)')));
   const opened=await success('append-upload',{a:id,singleView:true,confirmSameBoard:true,expectedComparison:identity});
   assert.equal(opened.ids.b,undefined);assert.equal(opened.boardId,before.boardId);assert.equal(opened.comparisons.length,2);
+});
+
+
+test('fresh installation has an empty board list and no production sample resolver',async()=>{
+  reset(); const before=await success('hub',{compact:true},true);assert.deepEqual(before.boards,[]);
+  const empty=await success('panel');assert.equal(empty.sourcePack,undefined);assert.deepEqual(empty.files,[]);
+  const {files,tasks}=await import('./forge-fixture.mjs');assert.equal(files.size,0);assert.equal(tasks.length,0);
+  assert.equal((await success('hub',{compact:true},true)).boards.length,0);
 });

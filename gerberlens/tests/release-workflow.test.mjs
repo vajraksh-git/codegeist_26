@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { api, ctx, issue, visibleBug, tasks, panel, reset, configure } from './forge-fixture.mjs';
 test('Jira-linked requirement through import, baseline evidence, Rovo read and IDE evidence submission', async()=>{
   reset();
-  const imported=await panel('sample');assert.ok(imported.data);
+  const imported=await panel('fixture-import');assert.ok(imported.data);
   visibleBug.fields.description=JSON.stringify({schema:'gerberlens.contract.v1',board:issue.key,boardId:imported.data.boardId,
     ref:'J1',type:'placement',expected:[9,24],tolerance:0.5,owner:'Mechanical'});
   const report=(await panel('release-context')).data;
@@ -26,7 +26,7 @@ test('Jira-linked requirement through import, baseline evidence, Rovo read and I
   assert.ok((await api.release({issueKey:issue.key},{})).error);
 });
 test('a Confluence contract is version-bound and fails closed when the source becomes private',async()=>{
-  reset();const imported=await panel('sample');
+  reset();const imported=await panel('fixture-import');
   visibleBug.fields.description=JSON.stringify({schema:'gerberlens.spec-link.v1',board:issue.key,boardId:imported.data.boardId,pageId:'71',ref:'J1',type:'placement'});
   const report=(await panel('release-context')).data;
   assert.equal(report.findings[0].contract.document.version,2);
@@ -39,7 +39,7 @@ test('a Confluence contract is version-bound and fails closed when the source be
 test('a third revision gets fresh measured changes and importing the same source preserves registered metadata',async()=>{
   reset();
   const { files } = await import('./forge-fixture.mjs');
-  const first=(await panel('sample')).data;
+  const first=(await panel('fixture-import')).data;
   const initial=(await panel('release-context')).data;
   const kvs=globalThis.fixture.kvs;
   const getRecord=id=>kvs.get('revision:'+issue.id+':'+id);

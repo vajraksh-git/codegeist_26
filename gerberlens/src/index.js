@@ -15,7 +15,6 @@ import {
   requirePermission,
   filesFor,
   importAttachments,
-  sampleAttachments,
   projectIssues,
   relatedIssues,
   createFollowup, taskOptions,
@@ -271,7 +270,7 @@ async function hub(client, project, compact = false) {
       if(String(issue.fields.project.id)!==String(project.id) || !(await sourcesVisible(issue,row.selection,row.library,client)))continue;
       const identity=comparisonOf(row);
       boards.push({issueKey:issue.key,summary:issue.fields.summary || issue.key,name:row.name,boardId:row.boardId,
-        filenames:row.filenames,flags:row.flags,departments:row.departments,reviewTasks:await reviewTasks(issue,client,identity)});
+        filenames:row.filenames,flags:row.flags,reviewTasks:await reviewTasks(issue,client,identity)});
     }
     return {projectKey:project.key,boards};
   }
@@ -294,7 +293,6 @@ async function hub(client, project, compact = false) {
       name: row.name,boardId:row.boardId,
       components: row.componentCount ?? row.refs.length,
       flags: row.flags,
-      departments:row.departments,
       filenames:row.filenames,
       reviewTasks:scoped.tasks,
       openPins:(await pinsFor(row.issueId)).filter(p=>sameComparison(p.comparison,identity)&&!p.resolved).length,
@@ -334,7 +332,7 @@ function define(name, handle) {
         project = context.extension.project;
       if (name === 'hub') return { data: await hub(client, project,payload?.compact===true) };
       if (name === 'search-review-issues') {
-        if (!project?.id) throw Error('Open Hardware Reviews in a Jira project.');
+        if (!project?.id) throw Error('Open GerberLens in a Jira project.');
         const q=String(payload?.query || '').trim().slice(0,100);
         if(!q) return {data:[]};
         const literal=q.replaceAll('\\','\\\\').replaceAll('"','\\"');
@@ -414,17 +412,6 @@ define('register-revisions', (issue,client)=>editReview(issue,client,async()=>{
   const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
   return {boardId:meta.boardId,comparison:comparisonOf(meta),current:meta.ids.b||meta.ids.a||meta.ids.art,baseline:meta.ids.b?meta.ids.a:null};
 }));
-define('reviewer-teams', async (issue, client, input, context) => {
-  if (!context.accountId) throw Error('A signed-in reviewer is required.');
-  const response = await client.requestTeamworkGraph(
-    'query GerberLensReviewerTeams($id: ID!) { atlassianUserInTeams(userId:$id, first:25) { edges { node { __typename } } pageInfo { hasNextPage } } }',
-    {id:'ari:cloud:identity::user/' + context.accountId});
-  if (!response.ok) throw Error('Teamwork Graph unavailable (' + response.status + ').');
-  const body = await response.json();
-  const teams = body.data?.atlassianUserInTeams;
-  if (body.errors?.length || !teams) throw Error('Teamwork Graph could not resolve reviewer teams.');
-  return {source:'Teamwork Graph',count:teams.edges.length,more:teams.pageInfo.hasNextPage};
-});
 define('verify-interface', async (issue, client, input, context) => {
   await requirePermission(client, issue.key, ['EDIT_ISSUES']);
   if (!context.accountId || input.confirmed !== true) throw Error('A signed-in reviewer must confirm the evidence.');
@@ -446,10 +433,12 @@ async function reviewTasks(issue,client,identity) {
   for (const row of rows) {
     try {
       const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status,assignee,summary`);
-      result.push({...row,comparison:identity,summary:work.fields.summary,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done',statusCategory:work.fields.status?.statusCategory?.key});
+      const {department,...record}=row;
+      if(record.changes)record.changes=record.changes.map(({type,...change})=>({...change,type:change.field.startsWith('Pin ')?'CONNECTION':change.field.startsWith('Position')?'POSITION':change.field==='Component'?'COMPONENT':change.field==='Edge.Cuts geometry'?'OUTLINE':change.field.toUpperCase()}));
+      result.push({...record,comparison:identity,summary:work.fields.summary,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done',statusCategory:work.fields.status?.statusCategory?.key});
     } catch(e) {
       if (![403,404].includes(e.status)) throw e;
-      result.push({department:row.department,refs:row.refs,status:'Unavailable',done:false});
+      result.push({refs:row.refs,status:'Unavailable',done:false});
     }
   }
   return result;
@@ -501,31 +490,6 @@ define('link-review-work', (issue,client,input)=>editReview(issue,client,async()
   await kvs.set(key,{key:target.key,comparison:identity,refs:[ref],changes,carriedFrom:priorAssociations});
   return {key:target.key};
 }));
-define('create-review-tasks', (issue,client,input)=>editReview(issue,client,async()=>{
-  if (!input.expectedComparison) throw Error('Refresh the comparison before creating tasks.');
-  const identity = await comparisonIdentity(issue,input);
-  await requirePermission(client,issue.key,['CREATE_ISSUES']);
-  const {boards}=await current(issue,client);
-  const changes=differences(boards);
-  const groups=[...new Set(input.departments || [])];
-  const results=[];
-  for(const department of groups){
-    const entries=changes.filter(c=>c.type===department);
-    if(!entries.length) throw Error('No changes for '+department);
-    const label=department.replace('_IMPACT','').toLowerCase();
-    const description=['PCB '+[boards.a?.name,boards.b?.name].filter(Boolean).join(' → '),
-      'Review the following '+label+' changes and document the outcome.',
-      ...entries.map(c=>c.ref+' · '+c.field+' · '+c.before+' → '+c.after)].join('\n');
-    const key=taskKey(issue.id,JSON.stringify([identity,department]));
-    const task=await withTaskReservation(key,mark=>createFollowup(client,client,issue,
-      {summary:'Review '+label+' changes · '+issue.key,description,componentRef:'BOARD',operation:key},[],mark),
-      ()=>recoverTask(client,issue,key));
-    const row={...task,comparison:identity,department,refs:[...new Set(entries.map(c=>c.ref))],changeCount:entries.length};
-    await kvs.set('review-group:'+issue.id+':'+hash(JSON.stringify(identity))+':'+department,row);
-    results.push(row);
-  }
-  return results;
-}));
 define('hub');
 define('stage-chunk', stageChunk);
 define('finish-upload', finishUpload);
@@ -565,7 +529,7 @@ define('preview-selection', async(issue,client,input)=>{
   return {files:Object.entries(result.boards).map(([slot,board])=>({slot,name:board.name,format:board.format,components:board.components.length,layers:board.layers?.length||0,widthMm:Math.round((board.bounds[2]-board.bounds[0])*10)/10,heightMm:Math.round((board.bounds[3]-board.bounds[1])*10)/10})),changes:differences(result.boards).length};
 });
 
-// Serialize revision edits on an ECO so independent uploads merge against the committed selection.
+// Serialize revision edits on a board so independent uploads merge against the committed selection.
 async function editReview(issue, client, operation) {
   await requirePermission(client, issue.key, ['EDIT_ISSUES']);
   const key = 'import-lock:' + issue.id;
@@ -594,7 +558,7 @@ function appendUpload(current, input) {
   }
   return next;
 }
-for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence', 'clear-review'])
+for (const name of ['import', 'append-upload', 'importFromConfluence', 'clear-review'])
   define(name, (issue, client, input) =>
     editReview(issue, client, async () => {
       const activeMeta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
@@ -626,9 +590,7 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
       let library = input.newBoard ? [] : previous?.library || [],
         files = filesFor(issue),
         selection;
-      if (name === 'sample') {
-        ({ files, selection } = await sampleAttachments(client, issue));
-      } else if (name === 'append-upload') {
+      if (name === 'append-upload') {
         selection = appendUpload(current, input);
       } else if (name === 'importFromConfluence') {
         const { files: available, page } = await pageHardware(client, String(input.pageId));
@@ -685,7 +647,7 @@ for (const name of ['import', 'sample', 'append-upload', 'importFromConfluence',
         differences(result.boards),
         result.sources,
         library,
-        name === "sample" ? "b" : ["a","b"].includes(artworkSlot) ? artworkSlot : null,
+        ["a","b"].includes(artworkSlot) ? artworkSlot : null,
         {newBoard:input.newBoard===true},
       );
       return panel(await issueInfo(client, issue.key), client);
@@ -889,7 +851,6 @@ async function executeAction(name, input, context) {
       issueKey: issue.key,
       componentRef: c.ref,
       value: c.value,
-      impactFlags: [...new Set(changes.map((d) => d.type))],
       changes,
     };
   } catch (error) {

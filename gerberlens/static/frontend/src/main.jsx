@@ -50,7 +50,7 @@ function Review({issueKey,startImport=false}) {
     [busy,setBusy]=useState(''),[toast,setToast]=useState(''),[importing,setImporting]=useState(false),
     [mode,setMode]=useState('b'),[fabricationRevision,setFabricationRevision]=useState('b'),[query,setQuery]=useState(''),[filter,setFilter]=useState('All changes'),
     [selected,setSelected]=useState(''),[selectedField,setSelectedField]=useState(''),[locate,setLocate]=useState(null),
-    [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState({...toggles,health:false}),
+    [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState({...toggles}),
     [workMode,setWorkMode]=useState(''),[target,setTarget]=useState(''),[note,setNote]=useState(''),[commentType,setCommentType]=useState('note');
   const [refreshing,setRefreshing]=useState(false),[refreshedAt,setRefreshedAt]=useState(null),[refreshError,setRefreshError]=useState(''),[taskDraft,setTaskDraft]=useState(null),[options,setOptions]=useState(null),[assigneeQuery,setAssigneeQuery]=useState(''),[assignees,setAssignees]=useState([]),[optionError,setOptionError]=useState('');
   const refreshLock=useRef(false),commentRequest=useRef(null);
@@ -104,7 +104,7 @@ function Review({issueKey,startImport=false}) {
     try {
       const result=name==='upload'?await uploadHardware(input.files,(n,args)=>call(n,{...args,issueKey,...(n==='append-upload'?{expectedComparison:identity,newBoard:input.newBoard,confirmSameBoard:input.confirmSameBoard,singleView:input.singleView}:{})}),value=>{if(mounted.current&&generation===epoch.current)setBusy(value)}):await call(name,{...input,issueKey,expectedComparison:identity});
       if(!mounted.current||generation!==epoch.current)return false;
-      if(['upload','import','sample','importFromConfluence','clear-review','select-comparison','select-revisions'].includes(name)){
+      if(['upload','import','importFromConfluence','clear-review','select-comparison','select-revisions'].includes(name)){
         epoch.current++;refreshLock.current=false;setRefreshing(false);accept(result);setImporting(false);setWorkspaceTab(result.boards?'Viewer':'Files');setToast('Files updated.');
         if(name==='upload' && input.files.every(f=>!/\.kicad_pcb$/i.test(f.name)))setMode('art');
       } else {
@@ -180,7 +180,7 @@ function Review({issueKey,startImport=false}) {
           {board?<Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} old={actualMode==='overlay'?boards.a:null} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layers} pins={actualMode==='art'?[]:pins} onSelect={ref=>pick(ref)}/>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
           <div className="viewer-footer">{actualMode==='overlay'&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span><label><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Focus changes</label></>}
             <details><summary>Layers and fabrication</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
-              <div className="layerbar">{Object.entries(layerNames).filter(([k])=>k!=='health').map(([k,label])=><label key={k}><input type="checkbox" checked={layers[k]} onChange={e=>setLayers({...layers,[k]:e.target.checked})}/>{label}</label>)}</div>
+              <div className="layerbar">{Object.entries(layerNames).map(([k,label])=><label key={k}><input type="checkbox" checked={layers[k]} onChange={e=>setLayers({...layers,[k]:e.target.checked})}/>{label}</label>)}</div>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details>
           </div>
 
@@ -215,14 +215,14 @@ function Hub() {
   if(selected) return <main className="hardware-page"><button className="back-link" onClick={()=>{setSelected('');refresh();}}>← Back</button>
     <Review key={selected} issueKey={selected} startImport={adding} onHubRefresh={refresh}/></main>;
   return <main className="hardware-list">
-    <header><button className="primary" onClick={()=>setAdding(v=>!v)}>+ New board</button></header>
+    <header><button className="primary" onClick={()=>setAdding(v=>!v)}>Import PCB</button></header>
     {error && <p role="alert">{error} <button onClick={refresh}>Retry</button></p>}
     {adding && <form onSubmit={e=>{e.preventDefault();setAdding(!data?.boards.some(b=>b.issueKey===issue));setSelected(issue);}}>
       <label>Search Jira issues<input aria-label="Find Jira issue" value={issueQuery} onChange={e=>{setIssueQuery(e.target.value);setIssue('')}} placeholder="Issue key or summary"/></label>
       <div className="issue-picker">{issueResults.map(i=><button type="button" key={i.key} aria-pressed={issue===i.key} onClick={()=>setIssue(i.key)}>{i.key} · {i.summary}</button>)}</div>
       <button className="primary" disabled={!issue}>{data?.boards.some(b=>b.issueKey===issue)?'Open board':'Choose files'}</button></form>}
     <input aria-label="Search boards" placeholder="Search boards or Jira issues" value={query} onChange={e=>setQuery(e.target.value)}/>
-    {!data ? <p>Loading boards…</p> : data.boards.length===0 ? <p>Add a board from a Jira issue to get started.</p> :
+    {!data ? <p>Loading boards…</p> : data.boards.length===0 ? <p>No boards yet. Import a PCB from a Jira issue to get started.</p> :
       data.boards.filter(b=>(b.name+' '+b.issueKey+' '+b.summary).toLowerCase().includes(query.toLowerCase())).map(b=>
       <button className="review-row" key={b.issueKey} onClick={()=>{setAdding(false);setSelected(b.issueKey);}}>
         <img src="./icon.svg" alt=""/><span><strong>{friendlyName(b.name)}</strong>
@@ -235,7 +235,7 @@ function IssueCard({issueKey}) {
   const [info,setInfo] = useState(null), [error,setError]=useState('');
   useEffect(()=>{let active=true;call('issue-card',{issueKey}).then(r=>{if(active)setInfo(r)}).catch(e=>{if(active)setError(e.message)});return ()=>{active=false};},[issueKey]);
   const open=async(importing)=>{try{await new Modal({resource:'main',size:'xlarge',context:{workspace:true,importing,boardKey:info?.boardKey || issueKey},onClose:()=>call('issue-card',{issueKey}).then(setInfo).catch(e=>setError(e.message))}).open()}catch(e){setError(e.message)}};
-  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open PCB viewer' : 'Add files'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}</section>;
+  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open PCB viewer' : 'Import PCB'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}</section>;
 }
 function App() {
   useEffect(()=>{view.theme?.enable().catch(()=>{});},[]);

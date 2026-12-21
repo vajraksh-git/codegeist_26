@@ -1,5 +1,5 @@
 ---
-name: gerberlens-eco-review
+name: gerberlens-pcb-viewer
 description: Use the GerberLens MCP tools to inspect PCB revisions attached to a Jira issue, identify firmware pin changes, and trace component-specific follow-up work from an IDE.
 license: MIT
 ---
