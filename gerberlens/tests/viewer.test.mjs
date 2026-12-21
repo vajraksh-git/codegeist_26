@@ -7,6 +7,7 @@ import { layerKind } from '../src/pcb/layers.mjs';
 import { availableLayers, artworkKind, isVisible } from '../static/frontend/src/viewer-layers.mjs';
 import { cameraFor, toScreen, toWorld, zoomAt, measurement, displayLength } from '../static/frontend/src/viewer-geometry.mjs';
 import { bomCsv } from '../static/frontend/src/viewer-export.mjs';
+import { parseElectricalValue, valuesEquivalent, searchBoard } from '../static/frontend/src/value-search.mjs';
 
 const fixture = name => readFile(new URL('./fixtures/fabrication/' + name, import.meta.url));
 const close = (a, b) => assert.ok(Math.abs(a-b)<0.002, `${a} differs from ${b}`);
@@ -76,4 +77,50 @@ test('Excellon identifies plated metadata and flags presumed integer scale as pr
   assert.equal(layer.layer,'NPTH');
   assert.equal(layer.coordinatesVerified,false);
   assert.match(layer.warnings.join(' '),/Measurements unavailable/);
+});
+
+test('unified board search normalizes electrical values, categorizes matches and handles Gerber-only boards', () => {
+  assert.equal(valuesEquivalent('100nF', '0.1uF'), true);
+  assert.equal(valuesEquivalent('100 nF', '0.1 uF'), true);
+  assert.equal(valuesEquivalent('1k', '1000'), true);
+  assert.equal(valuesEquivalent('4k7', '4.7k'), true);
+  assert.equal(valuesEquivalent('100nF', '100nH'), false);
+  assert.equal(parseElectricalValue('4R7').value, 4.7);
+
+  const board = {
+    format: 'kicad',
+    components: [
+      { ref: 'C19', value: '100nF', footprint: 'C_0603', part: 'GRM188R71C104KA01', pads: [{ pin: '1', net: 'VCC_3V3' }] },
+      { ref: 'R14', value: '4.7k', footprint: 'R_0402', part: 'RC0402FR-074K7L', pads: [{ pin: '1', net: 'I2C_SDA' }] },
+      { ref: 'U1', value: 'STM32G0', footprint: 'LQFP-32', part: 'STM32G031', pads: [{ pin: '14', net: 'PA5' }] },
+    ],
+    graphics: [],
+  };
+
+  const capByEquiv = searchBoard(board, '0.1 uF');
+  assert.deepEqual(capByEquiv.components.map(c => c.ref), ['C19']);
+  assert.deepEqual(capByEquiv.components[0].matchedFields, ['Value']);
+
+  const resByRkm = searchBoard(board, '4k7');
+  assert.deepEqual(resByRkm.components.map(c => c.ref), ['R14']);
+  assert.ok(resByRkm.components[0].matchedFields.includes('Value'));
+
+  const byType = searchBoard(board, 'capacitor');
+  assert.deepEqual(byType.components.map(c => c.ref), ['C19']);
+  assert.ok(byType.components[0].matchedFields.includes('Type'));
+
+  const byNet = searchBoard(board, 'pa5');
+  assert.deepEqual(byNet.components.map(c => c.ref), ['U1']);
+  assert.deepEqual(byNet.nets.map(n => n.net), ['PA5']);
+
+  const byPart = searchBoard(board, 'GRM188');
+  assert.deepEqual(byPart.components.map(c => c.ref), ['C19']);
+  assert.ok(byPart.components[0].matchedFields.includes('Part'));
+
+  const none = searchBoard(board, 'NONEXISTENT_XYZ');
+  assert.equal(none.total, 0);
+
+  const gerber = searchBoard({ format: 'gerber', layers: [] }, 'U1');
+  assert.equal(gerber.gerberOnly, true);
+  assert.match(gerber.message, /unavailable for Gerber-only/);
 });

@@ -135,13 +135,14 @@ try:
         assert page.locator('.layer-panel input:checked').count()==page.locator('.layer-panel input').count()
         page.get_by_text('Layers and fabrication',exact=True).click()
         tab('Components').click()
-        page.get_by_label('Search components').fill('PA2')
+        page.get_by_label('Find on board').fill('PA2')
         expect(page.get_by_role('button',name='U1',exact=True)).to_be_visible()
         page.get_by_role('button',name='U1',exact=True).click()
         page.get_by_text('Part details',exact=True).click()
         button('PA2').click()
         expect(page.get_by_text('Highlighted net: PA2',exact=False)).to_be_visible()
         button('Clear net').click()
+        page.get_by_label('Find on board').fill('')
         with page.expect_download() as csv:
             button('Export BOM CSV').click()
         text=Path(csv.value.path()).read_text()
@@ -187,11 +188,15 @@ try:
         expect(page.locator(".context-details")).to_contain_text("PA5")
         assert canvas.get_attribute("data-camera")==camera
         page.get_by_label("Change category").select_option("All changes")
-        page.get_by_label("Search changes").fill("J1")
+        page.get_by_label("Find on board").fill("J1")
         expect(page.locator(".finding-row")).to_have_count(1)
         page.locator(".finding-row").first.click()
         assert canvas.get_attribute("data-camera")==camera
-        page.get_by_label("Search changes").fill("")
+        # Verify electrical value normalization works in unified Find on board search (4k7 <-> 4.7k).
+        page.get_by_label("Find on board").fill("4k7")
+        expect(page.locator(".finding-row")).to_have_count(1)
+        expect(page.locator(".finding-row").first).to_contain_text("R14")
+        page.get_by_label("Find on board").fill("")
         page.get_by_label("Show changes only").check()
         button("Zoom in").click()
         moved=canvas.get_attribute("data-camera")
@@ -297,6 +302,10 @@ try:
         page.get_by_text("Layers and fabrication",exact=True).click()
         button("Gerber fabrication").click()
         expect(page.locator("canvas")).to_be_visible()
+        tab("Viewer").click()
+        page.get_by_label("Find on board").fill("U1")
+        expect(page.get_by_text("Component and net metadata are unavailable for Gerber-only files.",exact=True)).to_be_visible()
+        page.get_by_label("Find on board").fill("")
         page.get_by_text("Layers and fabrication",exact=True).click() if not button("Return to PCB").is_visible() else None
         expect(page.get_by_text('board-PTH.drl',exact=True)).to_be_visible()
         expect(page.get_by_text('board-NPTH.drl',exact=True)).to_be_visible()
@@ -336,8 +345,16 @@ try:
                     expect(page.locator("canvas")).to_be_visible()
                     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"),(theme,width,name)
                     page.screenshot(path=str(evidence_path/f"{theme}-{width}-{name}.png"))
+                # Verify sticky chrome and bounded inspector scroll on wide viewports.
+                if width >= 850:
+                    assert page.locator(".workspace-sticky").evaluate("el=>getComputedStyle(el).position")=="sticky"
+                    assert page.locator("#workspace-panel").evaluate("el=>getComputedStyle(el).overflowY")=="auto"
+                page.locator("#workspace-tab-Viewer").click()
+                page.get_by_label("Find on board").fill("100 nF")
+                expect(page.locator(".search-results")).to_be_visible()
+                page.get_by_label("Find on board").fill("")
                 page.locator("#workspace-tab-Components").click()
-                page.get_by_label("Search components").fill("U1")
+                page.get_by_label("Find on board").fill("U1")
                 expect(page.locator(".component-table tbody tr")).to_have_count(1)
                 before_camera=page.locator("canvas").get_attribute("data-camera")
                 page.locator(".component-table").get_by_role("button",name="U1",exact=True).click()
@@ -349,7 +366,7 @@ try:
                 page.locator("#workspace-tab-Viewer").focus()
                 page.keyboard.press("ArrowRight")
                 expect(page.locator("#workspace-tab-Changes")).to_have_attribute("aria-selected","true")
-                page.get_by_label("Search components").fill("") if page.get_by_label("Search components").is_visible() else None
+                page.get_by_label("Find on board").fill("") if page.get_by_label("Find on board").is_visible() else None
             page.get_by_role("button",name="← Back",exact=True).click()
             expect(page.locator(".review-row").first).to_be_visible()
             for width in [1400,850,600]:
@@ -407,8 +424,12 @@ try:
         assert review.evaluate('window.fixtureNavigation.url')=='/browse/HW-22'
         review.get_by_role('button',name='Ask about this board',exact=True).click()
         assert 'HW-22' in review.evaluate('window.rovoLaunch.prompt')
+        review.get_by_role('button',name='Full workspace ↗',exact=True).click()
+        assert review.evaluate('window.fixtureNavigation')=={'target':'module','moduleKey':'gerberlens-hub','projectKey':'HW','type':'same-tab'}
         card.goto(url+'/?card&issue=HW-1')
         expect(card.get_by_role('button',name='View in GerberLens',exact=True)).to_be_visible()
+        card.get_by_role('button',name='Full workspace ↗',exact=True).click()
+        assert card.evaluate('window.fixtureNavigation')=={'target':'module','moduleKey':'gerberlens-hub','projectKey':'HW','type':'same-tab'}
         card.get_by_role('button',name='View in GerberLens',exact=True).click()
         assert card.evaluate('window.fixtureModal.context.boardKey')=='HW-1'
         page.goto(url+'/?hub')

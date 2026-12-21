@@ -550,6 +550,7 @@ define('link-review-work', (issue,client,input)=>editReview(issue,client,async()
   return {key:target.key};
 }));
 define('hub');
+define('search-review-issues');
 define('stage-chunk', stageChunk);
 define('finish-upload', finishUpload);
 define('panel', panel);
