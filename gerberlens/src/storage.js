@@ -141,6 +141,8 @@ export const pinsFor = (id) =>
 export const pinKey = (id, n) => 'pin:' + id + ':' + String(n).padStart(8, '0');
 export async function addPin(id, input) {
   const list = await pinsFor(id);
+  const match = input.requestId && list.find(p=>p.requestId===input.requestId && p.authorId===input.authorId);
+  if(match)return match;
   let number = (list.at(-1)?.number || 0) + 1;
   // A separate conditional row per number lets simultaneous reviewers keep both pins.
   for (let attempt = 0; attempt < 12; attempt++, number++) {
@@ -150,7 +152,9 @@ export async function addPin(id, input) {
       await kvs.set(key, pin, { keyPolicy: 'FAIL_IF_EXISTS' });
       return pin;
     } catch (error) {
-      if (!(await kvs.get(key))) throw error;
+      const existing=await kvs.get(key);
+      if(!existing)throw error;
+      if(input.requestId && existing.requestId===input.requestId && existing.authorId===input.authorId)return existing;
     }
   }
   throw Error('Other reviewers are adding pins. Please retry.');

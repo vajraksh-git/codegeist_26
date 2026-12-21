@@ -18,7 +18,7 @@ import {
   sampleAttachments,
   projectIssues,
   relatedIssues,
-  createFollowup,
+  createFollowup, taskOptions,
 } from './jira.js';
 import {
   records,
@@ -131,20 +131,21 @@ async function discussionContext(issue, guard, health, library, componentRef) {
 async function comparisonIdentity(issue, input) {
   const row = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
   const identity = comparisonOf(row);
-  if (!identity || (!identity.a && !identity.b)) throw Error('Register or reimport the board revisions first.');
+  if (!identity || (!identity.a && !identity.b && !identity.art)) throw Error('Register or reimport the board revisions first.');
   if (input.expectedComparison && !sameComparison(input.expectedComparison,identity))
     throw Error('The revision comparison changed. Refresh the review and try again.');
   return identity;
 }
-async function newPin(issue, guard, input, boards, origin = 'jira') {
+async function newPin(issue, guard, input, boards, origin = 'jira', actorId) {
   const identity = await comparisonIdentity(issue,input);
   await requirePermission(guard, issue.key, ['EDIT_ISSUES']);
-  const slot=input.revision || (boards.b?.components.some(c=>c.ref.toUpperCase()===String(input.componentRef).toUpperCase())?'b':'a');
-  if(!['a','b'].includes(slot)||!identity[slot]||!boards[slot])throw Error('Choose a registered revision containing this component.');
-  const c=component(boards,input.componentRef,slot);
-  const severity = String(input.severity || '').toLowerCase();
-  if (!['info', 'warning', 'blocker'].includes(severity))
-    throw Error('Choose info, warning or blocker severity.');
+  const slot=input.revision || (input.componentRef==='BOARD'?(boards.b?'b':boards.a?'a':'art'):null) || (boards.b?.components.some(c=>c.ref.toUpperCase()===String(input.componentRef).toUpperCase())?'b':'a');
+  if(!(['a','b'].includes(slot)||slot==='art'&&input.componentRef==='BOARD')||!identity[slot]||!boards[slot])throw Error('Choose a registered revision containing this component.');
+  const c=input.componentRef==='BOARD'?{ref:'BOARD'}:component(boards,input.componentRef,slot);
+  const type=input.type||({info:'note',warning:'question',blocker:'issue'}[input.severity])||'note';
+  if(!['note','question','issue'].includes(type))throw Error('Choose a discussion type.');
+  let author;try{author=(await json(guard,route`/rest/api/3/myself`)).displayName;}catch{}
+  const requestId=input.requestId?text(input.requestId,'a comment request ID',100):undefined;
   return addPin(issue.id, {
     origin,
     comparison:identity,
@@ -153,7 +154,7 @@ async function newPin(issue, guard, input, boards, origin = 'jira') {
     x: c.x,
     y: c.y,
     note: text(input.note, 'a review note', 1500),
-    severity,
+    type,author:author|| (origin==='rovo'?'Rovo':'Jira reviewer'),authorId:actorId||null,...(requestId?{requestId}:{}),
   });
 }
 async function newTask(issue, client, guard, input, boards) {
@@ -161,15 +162,18 @@ async function newTask(issue, client, guard, input, boards) {
   const identity = await comparisonIdentity(issue,input);
   const pin = input.number ? await kvs.get(pinKey(issue.id, Number(input.number))) : null;
   if (input.number && !pin) throw Error('This review pin is unavailable.');
-  if (pin && (!sameComparison(pin.comparison,identity) || ![identity.a,identity.b].includes(pin.revisionId))) throw Error('This comment belongs to another comparison.');
+  if (pin && (!sameComparison(pin.comparison,identity) || ![identity.a,identity.b,identity.art].includes(pin.revisionId))) throw Error('This comment belongs to another comparison.');
   const c =
-    !pin && input.componentRef === 'BOARD' && differences(boards).some((d) => d.ref === 'BOARD')
+    (pin?.componentRef||input.componentRef)==='BOARD'
       ? { ref: 'BOARD' }
       : component(boards, pin?.componentRef || input.componentRef);
-  const summary = pin
-    ? 'Review ' + c.ref + ' · ' + pin.note.slice(0, 180)
-    : text(input.summary, 'a summary', 240);
-  const description = pin ? pin.note : text(input.description, 'a description', 4000);
+  const summary=text(input.summary || (pin?'Review '+c.ref+' · '+pin.note.slice(0,180):''),'a summary',240);
+  const description=text(input.description ?? pin?.note ?? '', 'a description',4000);
+  const names=[boards.a?.name,boards.b?.name].filter(Boolean);if(!names.length&&boards.art)names.push(boards.art.name);
+  const commentRevision=pin?(pin.revisionId===identity.a?boards.a?.name:pin.revisionId===identity.b?boards.b?.name:boards.art?.name):null;
+  const contextText='PCB: '+names.join(' → ')+' · '+c.ref+(commentRevision?' · Discussion on '+commentRevision:'')+' · Jira review '+issue.key;
+  let contextUrl;try{const url=new URL(issue.self);if(url.protocol==='https:')contextUrl=url.origin+'/browse/'+issue.key;}catch{}
+  const association={comparison:identity,componentRef:c.ref,commentNumber:pin?.number||null};
   const id = JSON.stringify([identity,pin ? 'pin-' + pin.number : [c.ref,summary,description]]);
   const key = taskKey(issue.id, id);
   const result = await withTaskReservation(
@@ -179,15 +183,17 @@ async function newTask(issue, client, guard, input, boards) {
         client,
         guard,
         issue,
-        { summary, description:description+'\nBoard '+identity.boardId+'\nBaseline '+identity.a+'\nCandidate '+identity.b, componentRef: c.ref, operation: key },
+        {summary,description,contextText,contextUrl,association,componentRef:c.ref,operation:key,assignee:input.assignee,priority:input.priority},
         differences(boards),
         markSubmitted,
       ),
     () => recoverTask(client, issue, key),
   );
-  if(pin) await kvs.set(taskKey(issue.id,'pin-'+pin.number),result);
-  await kvs.set('review-work:'+issue.id+':'+hash(JSON.stringify(identity))+':'+hash(JSON.stringify([result.key,c.ref])),
-    {...result,comparison:identity,refs:[c.ref],changes:differences(boards).filter(d=>d.ref===c.ref)});
+  try{
+    const tx=kvs.transact();
+    if(pin)tx.set(taskKey(issue.id,'pin-'+pin.number),result);
+    await tx.set('review-work:'+issue.id+':'+hash(JSON.stringify(identity))+':'+hash(JSON.stringify([result.key,c.ref])),{...result,comparison:identity,refs:[c.ref],changes:differences(boards).filter(d=>d.ref===c.ref)}).execute();
+  }catch{return {...result,associationPending:true};}
 
   return result;
 }
@@ -453,7 +459,7 @@ async function scopedWork(issue,client,identity,related) {
   const tasks=await reviewTasks(issue,client,identity);
   const known=new Set(tasks.map(task=>task.key).filter(Boolean));
   const general=related.filter(row=>!known.has(row.key)).map(row=>({key:row.key,summary:row.fields.summary,
-    status:row.fields.status?.name,association:'Earlier or unspecified comparison'}));
+    status:row.fields.status?.name,relationship:row.fields.parent?.key===issue.key?'Child task':'Related Jira work',association:'Earlier or unspecified comparison'}));
   const byRef=Object.create(null), linked=[];
   for(const task of tasks.filter(t=>t.key)) {
     const row=related.find(r=>r.key===task.key);
@@ -507,7 +513,7 @@ define('create-review-tasks', (issue,client,input)=>editReview(issue,client,asyn
     const entries=changes.filter(c=>c.type===department);
     if(!entries.length) throw Error('No changes for '+department);
     const label=department.replace('_IMPACT','').toLowerCase();
-    const description=['Board '+identity.boardId,'Baseline '+identity.a,'Candidate '+identity.b,
+    const description=['PCB '+[boards.a?.name,boards.b?.name].filter(Boolean).join(' → '),
       'Review the following '+label+' changes and document the outcome.',
       ...entries.map(c=>c.ref+' · '+c.field+' · '+c.before+' → '+c.after)].join('\n');
     const key=taskKey(issue.id,JSON.stringify([identity,department]));
@@ -541,7 +547,7 @@ define('live', async (issue,client,input) => {
     return {changed:true};
   const related=await relatedIssues(client,client,issue);
   const [scoped,pins]=await Promise.all([scopedWork(issue,client,identity,related),pinList(issue,identity)]);
-  return {comparison:identity,health:scoped.health,pins,reviewTasks:scoped.tasks,generalJiraWork:scoped.general};
+  return {comparison:identity,health:scoped.health,pins,reviewTasks:scoped.tasks,generalJiraWork:scoped.general,parent:{key:issue.key,summary:issue.fields.summary,status:issue.fields.status?.name},files:filesFor(issue)};
 });
 define('listConfluenceHardwareSources', listSources);
 
@@ -704,8 +710,10 @@ define('select-revisions',(issue,client,input)=>editReview(issue,client,async()=
   await saveReview(issue,imported.selection,imported.boards,differences(imported.boards),imported.sources,library,null,{boardId:meta.boardId,expectedIds});
   return panel(issue,client);
 }));
-define('pin', async (issue, client, input) =>
-  {const stored=await current(issue,client);return newPin(issue,client,{...input,expectedComparison:input.expectedComparison||comparisonOf(stored)},stored.boards);},
+define('task-options',async(issue,client)=>taskOptions(client,issue));
+define('assignees',async(issue,client,input)=>{const q=String(input.query||'').trim();if(q.length<2)return [];return (await json(client,route`/rest/api/3/user/assignable/search?project=${issue.fields.project.key}&query=${q}&maxResults=15`)).map(u=>({accountId:u.accountId,name:u.displayName}));});
+define('pin', async (issue, client, input, context) =>
+  {const stored=await current(issue,client);return newPin(issue,client,{...input,expectedComparison:input.expectedComparison||comparisonOf(stored)},stored.boards,'jira',context.accountId);},
 );
 define('task', async (issue, client, input) =>
   editReview(issue,client,async()=>newTask(issue, client, client, input, (await current(issue, client)).boards)),
@@ -717,9 +725,10 @@ define('resolve', async (issue, client, input) => {
   const key = pinKey(issue.id, Number(input.number)),
     pin = await kvs.get(key);
   if (!pin) throw Error('Review pin no longer exists.');
-  if(!sameComparison(pin.comparison,identity) || ![identity.a,identity.b].includes(pin.revisionId)) throw Error('This comment belongs to another comparison.');
-  await kvs.set(key, { ...pin, resolved: true });
-  return true;
+  if(!sameComparison(pin.comparison,identity) || ![identity.a,identity.b,identity.art].includes(pin.revisionId)) throw Error('This comment belongs to another comparison.');
+  const saved={...pin,resolved:input.resolved!==false};
+  await kvs.set(key,saved);
+  return saved;
 });
 export const handler = resolver.getDefinitions();
 
@@ -858,7 +867,7 @@ async function executeAction(name, input, context) {
     const changes = differences(boards).filter((d) => d.ref === c.ref);
     const result =
       name === 'pin'
-        ? await newPin(issue, guard, scopedInput, boards, 'rovo')
+        ? await newPin(issue, guard, scopedInput, boards, 'rovo',context.principal?.accountId||context.accountId)
         : await editReview(issue,guard,async()=>newTask(issue, client, guard, scopedInput, (await current(issue,client,false,guard)).boards));
     return {
       ...result,

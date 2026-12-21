@@ -46,3 +46,4 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .context-details .section-head{margin-bottom:8px}
 @media(min-width:851px){.comparison-grid .viewer{position:sticky;top:8px}}
 .context-details{background:var(--raised);border:0;border-left:2px solid var(--brand);border-radius:0;margin:0 0 8px;padding:12px 10px}
+.refresh-icon{display:inline-block}.refresh-icon.spinning{animation:refresh-spin .8s linear infinite}@keyframes refresh-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.refresh-icon.spinning{animation:none}}

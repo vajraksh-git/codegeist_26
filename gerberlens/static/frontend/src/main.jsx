@@ -49,7 +49,7 @@ function investigationHint(changes) {
 }
 function LinkedWork({items}) {
   return items.length ? <ul className="work-list">{items.map((t,i)=><li key={(t.key||'hidden')+i}>
-    {t.key && <Ticket id={t.key}/>} <span>{t.summary || 'Linked review'}</span> <small>{t.status}</small>
+    {t.key && <Ticket id={t.key}/>} <span>{t.summary || 'Linked review'}</span> <small>{t.relationship?t.relationship+' · ':''}{t.status}</small>
   </li>)}</ul> : <p className="muted">No associated Jira work.</p>;
 }
 function Review({issueKey,startImport=false}) {
@@ -58,7 +58,9 @@ function Review({issueKey,startImport=false}) {
     [mode,setMode]=useState('overlay'),[fabricationRevision,setFabricationRevision]=useState('b'),[query,setQuery]=useState(''),[filter,setFilter]=useState('All changes'),
     [selected,setSelected]=useState(''),[selectedField,setSelectedField]=useState(''),[locate,setLocate]=useState(null),
     [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState({...toggles,health:false}),
-    [workMode,setWorkMode]=useState(''),[target,setTarget]=useState(''),[note,setNote]=useState(''),[severity,setSeverity]=useState('warning');
+    [workMode,setWorkMode]=useState(''),[target,setTarget]=useState(''),[note,setNote]=useState(''),[commentType,setCommentType]=useState('note');
+  const [refreshing,setRefreshing]=useState(false),[refreshedAt,setRefreshedAt]=useState(null),[refreshError,setRefreshError]=useState(''),[taskDraft,setTaskDraft]=useState(null),[options,setOptions]=useState(null),[assigneeQuery,setAssigneeQuery]=useState(''),[assignees,setAssignees]=useState([]),[optionError,setOptionError]=useState('');
+  const refreshLock=useRef(false),commentRequest=useRef(null);
   const lock=useRef(false), epoch=useRef(0), mounted=useRef(true);
   const identity=data?.boardId?{boardId:data.boardId,a:data.ids?.a||null,b:data.ids?.b||null,...(!data.ids?.a&&!data.ids?.b&&data.ids?.art?{art:data.ids.art}:{})}:undefined;
   const boards=data?.boards || {}, changeSet=data?.diff || [];
@@ -70,12 +72,14 @@ function Review({issueKey,startImport=false}) {
   const component=board?.components.find(c=>c.ref===selected)||semantic?.components.find(c=>c.ref===selected)||boards.a?.components.find(c=>c.ref===selected);
   const selectedChanges=changeSet.filter(c=>c.ref===selected);
   const revision=actualMode==='a'||!boards.b?'a':'b';
-  const pins=(live?.pins||data?.pins||[]).filter(p=>p.revisionId && p.revisionId===data?.ids?.[revision]);
+  const comments=live?.pins||data?.pins||[];
+  const pins=comments.filter(p=>p.componentRef!=='BOARD'&&p.revisionId===data?.ids?.[revision]);
+  const openCount=comments.filter(p=>!p.resolved).length;
   const work=live?.reviewTasks||[];
   const general=live?.generalJiraWork||[];
   const matchingWork=work.filter(w=>w.refs?.includes(selected));
   function accept(result) {
-    setData(result);setLive(null);setSelected('');setSelectedField('');setLocate(null);
+    setData(result);setLive(null);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
     setMode(result.boards?.a&&result.boards?.b?'overlay':result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
   }
   async function load() {
@@ -84,33 +88,42 @@ function Review({issueKey,startImport=false}) {
     try {const result=await call('panel',{issueKey});if(generation===epoch.current)accept(result);}
     catch(e){if(generation===epoch.current)setError(e.message)}
   }
-  async function refresh(expected=identity,duringMutation=false) {
-    if(lock.current&&!duringMutation)return;
+  async function refresh(expected=identity,duringMutation=false,manual=false) {
+    if((lock.current&&!duringMutation)||(refreshLock.current&&!duringMutation))return;
     const generation=++epoch.current;
+    refreshLock.current=true;setRefreshing(true);setRefreshError('');
     try {
       const result=await call('live',{issueKey,expectedComparison:expected});
       if(!mounted.current||generation!==epoch.current)return;
-      if(result.changed){if(duringMutation){const latest=await call('panel',{issueKey});if(generation===epoch.current)accept(latest);}else await load();return;}
-      if(JSON.stringify(result.comparison)===JSON.stringify(expected))setLive(result);
-    } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);}
+      if(result.changed){setRefreshError('The active comparison changed in Jira. Reload the review to switch to it.');return;}
+      if(JSON.stringify(result.comparison)===JSON.stringify(expected)){
+        setLive(result);setRefreshedAt(new Date());if(manual)setToast('Review refreshed.');
+      }
+    } catch(e){if(mounted.current&&generation===epoch.current)setRefreshError(e.message);}
+    finally{if(generation===epoch.current){refreshLock.current=false;setRefreshing(false);}}
   }
   useEffect(()=>{mounted.current=true;setData(null);setLive(null);load();return()=>{mounted.current=false;epoch.current++}},[issueKey]);
   useEffect(()=>{if(data?.boards)refresh();},[data]);
   useEffect(()=>{if(!toast)return;const id=setTimeout(()=>setToast(''),4500);return()=>clearTimeout(id)},[toast]);
   async function mutate(name,input={}) {
     if(lock.current)return false;
-    lock.current=true;const generation=++epoch.current;setBusy('Saving…');setError('');
+    lock.current=true;refreshLock.current=false;setRefreshing(false);const generation=++epoch.current;setBusy(name==='pin'?'Posting…':name==='task'?'Creating…':'Saving…');setError('');
     try {
       const result=name==='upload'?await uploadHardware(input.files,(n,args)=>call(n,{...args,issueKey,...(n==='append-upload'?{expectedComparison:identity,newBoard:input.newBoard,confirmSameBoard:input.confirmSameBoard}:{})}),value=>{if(mounted.current&&generation===epoch.current)setBusy(value)}):await call(name,{...input,issueKey,expectedComparison:identity});
       if(!mounted.current||generation!==epoch.current)return false;
       if(['upload','import','sample','importFromConfluence','clear-review','select-comparison','select-revisions'].includes(name)){
-        epoch.current++;accept(result);setImporting(false);setToast('Hardware updated.');
+        epoch.current++;refreshLock.current=false;setRefreshing(false);accept(result);setImporting(false);setToast('Hardware updated.');
         if(name==='upload' && input.files.every(f=>!/\.kicad_pcb$/i.test(f.name)))setMode('art');
-      } else {setToast(result?.key?'Jira work linked · '+result.key:'Review updated.');await refresh(identity,true);}
-      return true;
+      } else {
+        if(name==='pin'||name==='resolve')setLive(previous=>({...previous,pins:[...(previous?.pins||data?.pins||[]).filter(p=>p.number!==result.number),result].sort((a,b)=>a.number-b.number)}));
+        if(result?.associationPending){setError('Jira issue '+result.key+' was created. Retry to save its PCB association without creating another issue.');return result;}
+        setToast(result?.key?'Jira work linked · '+result.key:name==='pin'?'Comment posted.':'Review updated.');
+        await refresh(identity,true);
+      }
+      return result||true;
     } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);return false;} finally{if(mounted.current)setBusy('');lock.current=false;}
   }
-  function pick(ref,field='') {if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setNote('');}
+  function pick(ref,field='') {if(lock.current)return;if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected){setNote('');commentRequest.current=null;}}
   async function askRovo(){
     const context = {
       issueKey, board: friendlyName(semantic?.name), boardId:data?.boardId, comparisonId:data?.comparisons?.find(c=>c.available&&JSON.stringify(c.comparison)===JSON.stringify(identity))?.comparisonId,
@@ -122,6 +135,21 @@ function Review({issueKey,startImport=false}) {
     try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens ECO Coordinator',prompt});}
     catch{try{await navigator.clipboard.writeText(prompt);setToast('Prompt copied. Open GerberLens ECO Coordinator in Rovo.');}catch{setError(prompt);}}
   }
+  async function openTask(pin=null){
+    const ref=pin?.componentRef||selected||'BOARD';
+    setTaskDraft({componentRef:ref,number:pin?.number,summary:'Review '+ref+' on '+issueKey,description:pin?.note||'Investigate '+ref+' on '+issueKey,assignee:'',priority:'',requestId:crypto.randomUUID()});
+    setWorkMode('create');setOptions(null);setOptionError('');setAssigneeQuery('');setAssignees([]);
+    try{setOptions(await call('task-options',{issueKey}));}catch(e){setOptionError(e.message);}
+  }
+  useEffect(()=>{if(assigneeQuery.trim().length<2){setAssignees([]);return;}let active=true;const timer=setTimeout(()=>call('assignees',{issueKey,query:assigneeQuery}).then(rows=>{if(active)setAssignees(rows)}).catch(e=>{if(active)setOptionError(e.message)}),300);return()=>{active=false;clearTimeout(timer)};},[assigneeQuery,issueKey]);
+  async function postComment(e){e.preventDefault();if(!note.trim()||busy)return;const ref=selected||'BOARD';const slot=ref==='BOARD'?(semantic?revision:'art'):boards[revision]?.components.some(c=>c.ref===ref)?revision:'a';
+    commentRequest.current ||= crypto.randomUUID();
+    const result=await mutate('pin',{componentRef:ref,revision:slot,note,type:commentType,requestId:commentRequest.current});
+    if(result){setNote('');commentRequest.current=null;}
+  }
+  const commentCard=p=><article className="comment" key={p.number}><p>{p.note}</p><small>{p.author|| (p.origin==='rovo'?'Rovo':'Earlier reviewer')} · {new Date(p.createdAt||0).toLocaleString()} · {p.componentRef} · {({note:'Note',question:'Question',issue:'Issue'}[p.type]||({info:'Note',warning:'Question',blocker:'Issue'}[p.severity])||'Note')} · {p.resolved?'Resolved':'Open'} {p.revisionId===data?.ids?.art?'· Fabrication':p.revisionId===data?.ids?.a?'· '+revisionLabel(boards.a?.name):'· '+revisionLabel(boards.b?.name)}</small>{p.task?<Ticket id={p.task}/>:<button disabled={!!busy||!!taskDraft?.pending} onClick={()=>openTask(p)}>Create Jira task</button>}<button disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number,resolved:!p.resolved})}>{p.resolved?'Reopen':'Resolve'}</button></article>;
+  const composer=<form onSubmit={postComment}><textarea aria-label="Comment text" disabled={!!busy} value={note} onChange={e=>{setNote(e.target.value);commentRequest.current=null;}} placeholder="Add a comment" maxLength={1500}/><select aria-label="Discussion type" value={commentType} onChange={e=>setCommentType(e.target.value)}><option value="note">💬 Note</option><option value="question">? Question</option><option value="issue">⚑ Issue</option></select><button disabled={!identity||!note.trim()||!!busy}>{busy==='Posting…'?'Posting…':'Post comment'}</button></form>;
+  const taskForm=taskDraft&&<form onSubmit={async e=>{e.preventDefault();const result=await mutate('task',taskDraft);if(result?.key){setTaskDraft({...taskDraft,result:result.key,pending:!!result.associationPending});if(!result.associationPending)setWorkMode('done');}}}><label>Task title<input required disabled={!!busy||taskDraft.pending} maxLength={240} value={taskDraft.summary} onChange={e=>setTaskDraft({...taskDraft,summary:e.target.value})}/></label><label>Description<textarea required disabled={!!busy||taskDraft.pending} value={taskDraft.description} onChange={e=>setTaskDraft({...taskDraft,description:e.target.value})}/></label><p>Parent or linked review: <Ticket id={issueKey}/> · {taskDraft.componentRef}</p><label>Priority<select value={taskDraft.priority} onChange={e=>setTaskDraft({...taskDraft,priority:e.target.value})}><option value="">Project default</option>{options?.priorities.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Find assignee<input disabled={!!busy||taskDraft.pending||options?.assigneeAvailable===false} value={assigneeQuery} onChange={e=>{setAssigneeQuery(e.target.value);setTaskDraft({...taskDraft,assignee:''});}} placeholder="Optional name"/></label>{assignees.map(u=><button type="button" key={u.accountId} aria-pressed={taskDraft.assignee===u.accountId} onClick={()=>setTaskDraft({...taskDraft,assignee:u.accountId})}>{u.name}</button>)}{optionError&&<p role="status">{optionError} — defaults remain available.</p>}{taskDraft.result&&<Ticket id={taskDraft.result}/>}<button className="primary" disabled={!!busy||!taskDraft.summary.trim()||!taskDraft.description.trim()}>{busy==='Creating…'?'Creating…':taskDraft.pending?'Retry association':'Create Jira issue'}</button></form>;
   const chooseMode=m=>{setMode(m);setLocate(null);if(m!=='art')setFabricationRevision(m==='overlay'?'b':m);};
   const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected})} disabled={!board?.components.some(c=>c.ref===selected)}>Locate</button></div>
             {selectedChanges.filter(c=>!selectedField||c.field===selectedField).map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
@@ -130,21 +158,22 @@ function Review({issueKey,startImport=false}) {
             <p className="relevance">{selectedChanges.length ? investigationHint(selectedChanges) : 'Review the component in its board context if it relates to your work.'}</p>
             <h3>Related Jira work</h3><LinkedWork items={matchingWork}/>
             <button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>
-            {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button aria-pressed={workMode==='create'} onClick={()=>setWorkMode('create')}>Create issue</button></div>
+            {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button disabled={!!taskDraft?.pending} aria-pressed={workMode==='create'} onClick={()=>openTask()}>Create issue</button></div>
               {workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected}))setWorkMode('')}}><p>Link work to this comparison. Earlier associations are preserved.</p><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)} placeholder="PROJ-123"/></label><button className="primary" disabled={!!busy}>Link issue</button></form>}
-              {workMode==='create'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('task',{componentRef:selected,summary:'Review '+selected+' on '+issueKey,description:'Investigate '+selected+' on '+issueKey+'\n'+selectedChanges.map(c=>c.field+': '+c.before+' → '+c.after).join('\n')}))setWorkMode('')}}><p>Create a Jira follow-up with the exact comparison evidence above.</p><button className="primary" disabled={!!busy}>Create Jira issue</button></form>}</div>}
-            {component&&<details><summary>Comments</summary>{pins.filter(p=>p.componentRef===selected).map(p=><article className="comment" key={p.number}><p>{p.note}</p><small>{p.origin==='rovo'?'Rovo · ':''}{p.resolved?'Resolved':p.severity}</small>{p.task&&<Ticket id={p.task}/>} {!p.resolved&&<button disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number})}>Resolve</button>}</article>)}
-              <form onSubmit={async e=>{e.preventDefault();if(await mutate('pin',{componentRef:selected,revision:boards[revision]?.components.some(c=>c.ref===selected)?revision:'a',note,severity}))setNote('')}}><textarea aria-label="Comment text" value={note} onChange={e=>setNote(e.target.value)} placeholder="Add a review comment" maxLength={1500}/><select aria-label="Severity" value={severity} onChange={e=>setSeverity(e.target.value)}><option value="info">Info</option><option value="warning">Warning</option><option value="blocker">Blocker</option></select><button disabled={!note.trim()||!!busy}>Post comment</button></form></details>}
+              </div>}
+            <details><summary>Comments ({comments.filter(p=>p.componentRef===selected&&!p.resolved).length} open / {comments.filter(p=>p.componentRef===selected).length} total)</summary>{comments.filter(p=>p.componentRef===selected).map(commentCard)}{composer}</details>
           </section>) : null;
   return <main className="comparison">
     <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||'Hardware comparison'}</h1>
       {semantic&&<p>{boards.a&&boards.b?revisionLabel(boards.a.name)+' → '+revisionLabel(boards.b.name):revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}</div>
-      <div className="actions"><button disabled={!data||!!busy} onClick={()=>setImporting(true)}>Manage revisions</button><button disabled={!data?.boards||!!busy} onClick={()=>refresh().catch(e=>setError(e.message))}>Refresh work</button><button className="primary" disabled={!semantic} onClick={askRovo}>Ask Rovo</button></div>
+      <div className="actions"><button disabled={!data||!!busy} onClick={()=>setImporting(true)}>Manage revisions</button><button disabled={!data?.boards||!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button><button className="primary" disabled={!semantic} onClick={askRovo}>Ask Rovo</button></div>
     </header>
+    {refreshedAt&&<small className="muted">Last refreshed {refreshedAt.toLocaleTimeString()}</small>}
+    {refreshError&&<p role="alert" className="notice error">Refresh failed: {refreshError} <button disabled={refreshing||!!busy} onClick={()=>refresh(identity,false,true)}>Retry refresh</button> <button disabled={!!busy} onClick={load}>Reload review</button></p>}
     {toast&&<div role="status" className="toast">{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}>×</button></div>}
     {error&&!importing&&<p className="notice error" role="alert">{error} <button onClick={load}>Reload review</button></p>}
     {busy&&!importing&&<p role="status">{busy}</p>}
-    {importing&&data&&<ImportDrawer data={data} close={()=>setImporting(false)} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/>}
+    {importing&&data&&<ImportDrawer data={{...data,files:live?.files||data.files}} close={()=>setImporting(false)} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/>}
     {!data?<p>Opening review…</p>:!data.boards?<section className="empty-stage"><h2>No hardware loaded</h2><p>Select baseline and candidate files to inspect engineering changes.</p><button className="primary" disabled={!!busy} onClick={()=>setImporting(true)}>Import hardware</button><button disabled={!!busy} onClick={()=>mutate('sample')}>Use sample boards</button></section>:
     <>
       {!identity&&semantic&&<p>Register the source revisions before recording work. <button onClick={async()=>{try{await call('register-revisions',{issueKey});await load()}catch(e){setError(e.message)}}}>Register revisions</button></p>}
@@ -168,7 +197,9 @@ function Review({issueKey,startImport=false}) {
 
         </section>
       </div>
-      <details className="secondary"><summary>Linked Jira work & comments ({new Set(work.map(t=>t.key).filter(Boolean)).size+pins.length})</summary><LinkedWork items={work}/>{pins.map(p=><button key={p.number} onClick={()=>pick(p.componentRef)}>{p.componentRef} · {p.note}</button>)}</details>
+      <details className="secondary"><summary>Linked Jira work & comments ({work.length} work · {openCount} open / {comments.length} total)</summary>{live?.parent&&<p>Parent issue: <Ticket id={live.parent.key}/> {live.parent.summary} · {live.parent.status}</p>}<LinkedWork items={work}/>{comments.map(commentCard)}</details>
+      {!selected&&<details className="secondary"><summary>Board comments</summary>{comments.filter(p=>p.componentRef==='BOARD').map(commentCard)}{composer}</details>}
+      {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
       {(general.length>0||data.legacyPins?.length>0)&&<details className="secondary"><summary>Earlier or unspecified comparison work</summary><p className="muted">These Jira relationships and legacy comments have no verified association with this comparison. Link existing work explicitly to carry it forward.</p><LinkedWork items={general}/>{data.legacyPins?.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}
       <details className="secondary"><summary>Revision sources</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p><p className='muted'>Exact revision hashes</p><code>{data.ids?.a}</code><br/><code>{data.ids?.b}</code>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details>
     </>}

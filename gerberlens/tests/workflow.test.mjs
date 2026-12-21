@@ -135,3 +135,22 @@ test('a lost Jira create response recovers the original linked issue on retry', 
   assert.equal((await api.task(input, ctx)).key, 'HW-10');
   assert.equal(tasks.length, 1);
 });
+
+test('discussion retries, reopening, editable Jira task and association failure recovery',async()=>{
+  const {failNextAssociation,failNextPin}=await import('./forge-fixture.mjs');
+  const input={componentRef:'U1',revision:'a',type:'question',note:'Check alternate net',requestId:'same-comment-request'};
+  assert.ok((await panel('pin',{...input,note:' '})).error);
+  failNextPin();assert.match((await panel('pin',input)).error,/Comment storage failed/);assert.equal((await panel('pins')).data.length,0);
+  const first=(await panel('pin',input)).data;assert.equal(first.author,'Fixture reviewer');assert.equal(first.type,'question');
+  const retries=await Promise.all([panel('pin',input),panel('pin',input)]);assert.ok(retries.every(r=>r.data.number===first.number));assert.equal((await panel('pins')).data.length,1);
+  assert.equal((await panel('resolve',{number:first.number})).data.resolved,true);
+  assert.equal((await panel('resolve',{number:first.number,resolved:false})).data.resolved,false);
+  const options=(await panel('task-options')).data;assert.equal(options.priorities[0].name,'High');
+  const draft={number:first.number,summary:'Edited title',description:'Edited description',priority:'1',assignee:'fixture-assignee',requestId:'task-operation'};
+  failNextAssociation();const pending=(await panel('task',draft)).data;assert.ok(pending.associationPending);assert.equal(tasks.length,1);
+  const recovered=(await panel('task',draft)).data;assert.equal(recovered.key,pending.key);assert.equal(tasks.length,1);
+  assert.equal(tasks[0].fields.summary,'Edited title');assert.equal(tasks[0].fields.priority.id,'1');assert.equal(tasks[0].fields.assignee.accountId,'fixture-assignee');
+  assert.match(JSON.stringify(tasks[0].fields.description),/PowerCtrl_RevA/);assert.doesNotMatch(JSON.stringify(tasks[0].fields.description),/[a-f0-9]{64}/);
+  assert.equal((await panel('pins')).data[0].task,recovered.key);assert.equal((await panel('live')).data.reviewTasks[0].status,'To Do');
+  tasks[0].fields.status={name:'In Progress',statusCategory:{key:'indeterminate'}};assert.equal((await panel('live')).data.reviewTasks[0].status,'In Progress');
+});

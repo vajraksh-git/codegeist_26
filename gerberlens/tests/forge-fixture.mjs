@@ -3,6 +3,9 @@ import { registerHooks, createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const Resolver = require('@forge/resolver').default;
+export let failAssociation=false,failPin=false;
+export function failNextPin(){failPin=true;}
+export function failNextAssociation(){failAssociation=true;}
 const rows = new Map(),
   calls = [],
   files = new Map(),
@@ -61,6 +64,7 @@ const kvs = {
     return structuredClone(value);
   },
   async set(k, v, opt) {
+    if(failPin&&k.startsWith('pin:')){failPin=false;throw Error('Comment storage failed');}
     if (Buffer.byteLength(JSON.stringify(v)) > 240 * 1024) throw Error('KVS value limit');
     if (opt?.keyPolicy === 'FAIL_IF_EXISTS' && rows.has(k)) throw Error('exists');
     rows.set(k, structuredClone(v));
@@ -93,6 +97,7 @@ const kvs = {
         return this;
       },
       async execute() {
+        if(failAssociation&&entries.some(([k])=>k.startsWith('review-work:'))){failAssociation=false;throw Error('Association write failed');}
         entries.forEach(([k, v]) => rows.set(k, v));
       },
     };
@@ -132,6 +137,9 @@ function client(actor) {
       calls.push([actor, path]);
       const url = new URL(path, 'https://jira.invalid'),
         endpoint = url.pathname.slice('/rest/api/3/'.length);
+      if(endpoint==='myself')return reply({displayName:'Fixture reviewer'});
+      if(endpoint==='user/assignable/search')return reply([{accountId:'fixture-assignee',displayName:'Fixture Assignee'}]);
+      if(/issue\/createmeta\/[^/]+\/issuetypes\/[^/]+$/.test(endpoint))return reply({fields:[{fieldId:'priority',allowedValues:[{id:'1',name:'High'}]},{fieldId:'assignee'}],total:2});
       if (endpoint === 'issue/HW-1/remotelink')
         return reply([
           { object: { url: 'https://jira.invalid/wiki/spaces/HW/pages/71/Power' } },
@@ -145,7 +153,7 @@ function client(actor) {
       if (endpoint === 'issue/HW-2') return allow ? reply(visibleBug) : reply({},404);
       if (endpoint === 'issueLink') return new Response(null,{status:201});
       const task = tasks.find(t=>endpoint==='issue/'+t.key);
-      if(task) return allow ? reply({...task,fields:{...task.fields,status:{name:'To Do',statusCategory:{key:'new'}}}}) : reply({},404);
+      if(task) return allow ? reply({...task,fields:{...task.fields,status:task.fields.status||{name:'To Do',statusCategory:{key:'new'}}}}) : reply({},404);
       if (endpoint === 'mypermissions')
         return reply({
           permissions: Object.fromEntries(
@@ -256,6 +264,7 @@ export function configure(options) {
   rejectSub = options.rejectSub ?? rejectSub;
 }
 export function reset() {
+  failAssociation=false;failPin=false;
   libraryFiles.clear();
   additionalIssues.clear();
   canReadLibrary = true;

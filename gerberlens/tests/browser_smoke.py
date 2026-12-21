@@ -22,6 +22,7 @@ window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
   const hub=location.search.includes('hub');
   if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'},modal:{workspace:true}})}};
   if(op==='invoke') {
+    if(args.functionKey==='pin'&&window.failNextComment){window.failNextComment=false;return {error:'Fixture comment persistence failed'};}
     const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
     if(args.functionKey==='live' && window.delayNextLive){window.delayNextLive=false; await new Promise(resolve=>window.releaseLive=resolve);}
     return result;
@@ -73,12 +74,19 @@ try:
         button("Locate").click()
         button("Fit").click()
         assert page.evaluate("window.invocations.length")==before
-        page.get_by_text("Comments",exact=True).click()
+        page.get_by_text("Comments (0 open / 0 total)",exact=True).click()
+        expect(button("Post comment")).to_be_disabled()
         page.get_by_label("Comment text").fill("Inspect net assignment")
+        expect(button("Post comment")).to_be_enabled()
+        page.evaluate("window.failNextComment=true")
+        button("Post comment").click()
+        expect(page.get_by_role("alert")).to_contain_text("Fixture comment persistence failed")
+        expect(page.get_by_label("Comment text")).to_have_value("Inspect net assignment")
         button("Post comment").click()
         expect(page.get_by_text("Inspect net assignment",exact=True).first).to_be_visible()
         button("Create or link Jira work").click()
         button("Create issue").click()
+        page.get_by_label("Task title").fill("Editable fixture task")
         button("Create Jira issue").click()
         expect(page.get_by_text("Jira work linked",exact=False)).to_be_visible()
         page.locator(".finding-row").filter(has_text="J1").first.click()
@@ -88,9 +96,11 @@ try:
         button("Link issue").click()
         expect(page.get_by_text("Jira work linked",exact=False)).to_contain_text("HW-2")
         # Hold an actual old status response while the comparison is changed; it must never reattach work.
+        expect(button("Refresh")).to_be_enabled()
         page.evaluate("window.delayNextLive=true")
-        button("Refresh work").click()
+        button("Refresh").click()
         page.wait_for_function("()=>typeof window.releaseLive==='function'")
+        expect(button("Refreshing…")).to_be_disabled()
         button("Manage revisions").click()
         page.get_by_text("Open or compare registered revisions",exact=True).click()
         a=page.get_by_label("Saved baseline revision",exact=True)
@@ -102,12 +112,12 @@ try:
         expect(page.get_by_role("dialog",name="Import hardware")).to_have_count(0)
         expect(page.locator(".workspace-header")).to_contain_text("Rev B → Rev A")
         page.evaluate("window.releaseLive()")
-        expect(page.get_by_text("Linked Jira work & comments (0)",exact=True)).to_be_visible()
+        expect(page.get_by_text("Linked Jira work & comments (0 work · 0 open / 0 total)",exact=True)).to_be_visible()
         button("Manage revisions").click()
         page.get_by_text("Saved comparisons (2)",exact=True).click()
         button("PowerCtrl_RevA.kicad_pcb → PowerCtrl_RevB.kicad_pcb").click()
         expect(page.locator(".workspace-header")).to_contain_text("Rev A → Rev B")
-        expect(page.get_by_text("Linked Jira work & comments (3)",exact=True)).to_be_visible()
+        expect(page.get_by_text("Linked Jira work & comments (2 work · 1 open / 1 total)",exact=True)).to_be_visible()
         button("Manage revisions").click()
         tab("Jira").click()
         page.get_by_label("Fabrication source belongs to").select_option("b")

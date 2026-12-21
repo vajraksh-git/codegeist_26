@@ -59,3 +59,8 @@ Final development deployment 4.9.0 (source commit 80e7722) succeeded with clean 
 - `tests/browser_smoke.py`: passed against the built bundle with mocked Jira/Forge storage, including deliberate delayed live response across a revision switch, historical reopen, local MotorCtrl files, explicit associated tasks and comments, Confluence, Gerber, responsive viewport, stable camera and CSP checks. Test screenshots now use a temporary directory to preserve existing local evidence.
 - `forge lint`: no issues found; CLI availability notice only.
 - No live deployment, Jira changes, schema-destructive migration or external tool invocation performed. Legacy assessment and health helpers are retained solely as historical pure-code regression references; runtime responses provide factual activity and evidence.
+
+## Refresh, comment and task workflow verification
+- `npm test`: 45 passed, 0 failed, including failed comment write, duplicate retries, resolve/reopen, editable task content and fields, partial association failure recovery, and updated Jira status retrieval. Jira/Forge transport is mocked.
+- `npm run build`: passed. `forge lint`: 0 errors, 0 warnings, 1 approval (`MAJOR_VERSION_RULE`, Jira user-read scope added). A development scope upgrade is required before live verification; no live deployment performed.
+- Final local browser smoke passed, including blank-comment disabled state, simulated failed persistence retaining the draft, successful retry, editable task title, disabled concurrent refresh, and ordered comparison switch.

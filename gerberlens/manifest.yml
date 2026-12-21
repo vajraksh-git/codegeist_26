@@ -362,6 +362,8 @@ resources:
     path: static/frontend/dist
 permissions:
   scopes:
+    read:jira-user:
+      allowImpersonation: true
     read:jira-work:
       allowImpersonation: true
     read:page:confluence:

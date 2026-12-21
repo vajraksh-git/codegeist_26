@@ -36,7 +36,7 @@ const post = (body) => ({
 });
 export function issueInfo(client, key) {
   if (!/^[A-Z][A-Z0-9_]*-[1-9]\d*$/i.test(key || '')) throw Error('Enter a Jira issue key such as HW-12.');
-  return json(client, route`/rest/api/3/issue/${key}?fields=project,attachment,issuetype,security,description,parent,issuelinks,summary`);
+  return json(client, route`/rest/api/3/issue/${key}?fields=project,attachment,issuetype,security,description,parent,issuelinks,summary,status`);
 }
 export async function requirePermission(client, key, permissions) {
   const result = await json(
@@ -176,7 +176,7 @@ async function visibleIssues(client, guard, jql, fields) {
   }
   return issues;
 }
-const healthFields = ['summary', 'description', 'status', 'issuetype', 'priority', 'labels'];
+const healthFields = ['summary', 'description', 'status', 'issuetype', 'priority', 'labels', 'parent'];
 export function projectIssues(client, guard, projectId, includeAttachments = false) {
   return visibleIssues(
     client,
@@ -228,6 +228,19 @@ export async function createTypes(client, projectId) {
   }
   return types;
 }
+export async function taskOptions(client,issue) {
+  const types=await createTypes(client,issue.fields.project.id);
+  const preferred=types.find(t=>t.subtask&&!issue.fields.issuetype.subtask)||types.find(t=>!t.subtask&&/^task$/i.test(t.name))||types.find(t=>!t.subtask&&(t.hierarchyLevel??0)===0);
+  if(!preferred)throw Error('No supported Jira issue type is available.');
+  const fields=[];
+  for(let startAt=0;;){
+    const page=await json(client,route`/rest/api/3/issue/createmeta/${issue.fields.project.id}/issuetypes/${preferred.id}?startAt=${startAt}&maxResults=50`);
+    const rows=page.fields||page.values||[];fields.push(...rows);startAt+=rows.length;
+    if(!rows.length||page.isLast||startAt>=page.total||(!page.total&&rows.length<50))break;
+  }
+  const priority=fields.find(f=>(f.fieldId||f.key)==='priority');
+  return {type:preferred.name,parent:issue.key,priorities:(priority?.allowedValues||[]).map(p=>({id:p.id,name:p.name})),assigneeAvailable:fields.some(f=>(f.fieldId||f.key)==='assignee')};
+}
 export async function createFollowup(client, guard, issue, input, changes, markSubmitted) {
   const types = await createTypes(client, issue.fields.project.id);
   const choices = [];
@@ -240,10 +253,10 @@ export async function createFollowup(client, guard, issue, input, changes, markS
   for (const type of choices) {
     const lines = [
       input.description,
-      'Board review ' + issue.key + ' · ' + input.componentRef,
+      input.contextText || 'Board review ' + issue.key + ' · ' + input.componentRef,
       ...changes
         .filter((d) => d.ref === input.componentRef)
-        .map((d) => d.type + ' · ' + d.field + ' · ' + d.before + ' → ' + d.after),
+        .map((d) => d.field + ' · ' + d.before + ' → ' + d.after),
     ];
     const fields = {
       project: { id: issue.fields.project.id },
@@ -252,9 +265,11 @@ export async function createFollowup(client, guard, issue, input, changes, markS
       description: {
         type: 'doc',
         version: 1,
-        content: lines.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })),
+        content: [...lines.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })),...(input.contextUrl?[{type:'paragraph',content:[{type:'text',text:'Open Jira board review',marks:[{type:'link',attrs:{href:input.contextUrl}}]}]}]:[])],
       },
     };
+    if(input.assignee)fields.assignee={accountId:input.assignee};
+    if(input.priority)fields.priority={id:input.priority};
     let update;
     if (type.subtask) fields.parent = { key: issue.key };
     else {
@@ -269,7 +284,7 @@ export async function createFollowup(client, guard, issue, input, changes, markS
       if (issue.fields.security) fields.security = { id: issue.fields.security.id };
     }
     try {
-      const properties = [{ key: 'gerberlens.operation', value: input.operation }];
+      const properties = [{ key: 'gerberlens.operation', value: input.operation },...(input.association?[{key:'gerberlens.association',value:input.association}]:[])];
       markSubmitted();
       const result = await json(
         client,
