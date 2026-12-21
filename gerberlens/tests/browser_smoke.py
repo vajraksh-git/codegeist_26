@@ -40,6 +40,7 @@ window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
   if(op==='openRovo') {window.rovoLaunch=args;return true;}
   if(op==='invoke') {
     if(args.functionKey==='pin'&&window.failNextComment){window.failNextComment=false;return {error:'Fixture comment persistence failed'};}
+    if(args.functionKey==='task'&&window.failNextTask){window.failNextTask=false;return {error:'Fixture task creation failed'};}
     const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub,issueContext,modalBoardKey})})).json();
     if(args.functionKey==='panel')window.lastPanelWarm=result.data?.geometryUnchanged===true;
     if(args.functionKey==='live' && window.delayNextLive){window.delayNextLive=false; await new Promise(resolve=>window.releaseLive=resolve);}
@@ -214,27 +215,51 @@ try:
         expect(button('Reopen')).to_be_enabled()
         button('Reopen').click()
         expect(button('Resolve')).to_be_enabled()
+        # Verify redundant Jira controls are removed.
+        expect(button("Create or link Jira work")).to_have_count(0)
+        expect(button("Link existing")).to_have_count(0)
+        expect(button("Create issue")).to_have_count(0)
+        # Measure inspector height before opening the dialog (must not grow!).
+        inspector_height=page.locator("#workspace-panel").evaluate("el=>el.getBoundingClientRect().height")
+        # Cancel creates no task and leaves Create Jira task visible.
+        task_invokes_before=page.evaluate("window.invocations.filter(x=>x==='task').length")
+        button("Create Jira task").click()
+        dialog=page.get_by_role("dialog")
+        expect(dialog).to_be_visible()
+        assert page.locator("#workspace-panel").evaluate("el=>el.getBoundingClientRect().height")==inspector_height
+        expect(dialog.get_by_text("Inspect net assignment")).to_be_visible()
+        dialog.get_by_role("button",name="Cancel",exact=True).click()
+        expect(dialog).to_be_hidden()
+        assert page.evaluate("window.invocations.filter(x=>x==='task').length")==task_invokes_before
+        # Modal dialog pins originating U1 comment association and makes background inert.
+        button("Create Jira task").click()
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text("Component: U1")
+        page.evaluate("window.failNextTask=true")
+        dialog.get_by_label("Task title").fill("Editable fixture task")
+        dialog.get_by_role("button",name="Create Jira task",exact=True).click()
+        expect(dialog.get_by_role("alert")).to_contain_text("Fixture task creation failed")
+        expect(dialog.get_by_label("Task title")).to_have_value("Editable fixture task")
+        # Retry succeeds, shows Open in Jira without auto-opening, hides second Create Jira task, does not auto-resolve.
+        dialog.get_by_role("button",name="Create Jira task",exact=True).click()
+        expect(dialog.get_by_role("button",name="Open in Jira",exact=True)).to_be_visible()
+        assert page.evaluate("window.fixtureNavigation")==None
+        dialog.get_by_role("button",name="Open in Jira",exact=True).click()
+        assert page.evaluate("window.fixtureNavigation.url")=="/browse/HW-10"
+        dialog.get_by_role("button",name="Done",exact=True).click()
+        expect(dialog).to_be_hidden()
+        expect(button("Create Jira task")).to_have_count(0)
+        expect(button("Resolve")).to_be_visible()
+        expect(page.locator(".comment").first).to_contain_text("HW-10")
+        assert page.evaluate("window.invocations.filter(x=>x==='task').length")==task_invokes_before+2
+        assert page.evaluate("""async ()=> (await (await fetch('/invoke',{method:'POST',body:JSON.stringify({functionKey:'test-external-status',payload:{issueKey:'HW-10'}})})).json()).data""")
         work_summary=page.locator(".context-details summary").filter(has_text="Jira tasks")
         if not work_summary.evaluate("el=>el.parentElement.open"):
             work_summary.click()
-        button("Create or link Jira work").click()
-        button("Create issue").click()
-        page.get_by_label("Task title").fill("Editable fixture task")
-        button("Create Jira issue").click()
-        expect(page.get_by_text("Jira work linked",exact=False)).to_be_visible()
-        assert page.evaluate("""async ()=> (await (await fetch('/invoke',{method:'POST',body:JSON.stringify({functionKey:'test-external-status',payload:{issueKey:'HW-10'}})})).json()).data""")
         expect(button('Refresh')).to_be_enabled()
         button('Refresh').click()
         expect(page.locator('.context-details .work-list')).to_contain_text('In Progress')
-        page.locator(".finding-row").filter(has_text="J1").first.click()
-        work_summary=page.locator(".context-details summary").filter(has_text="Jira tasks")
-        if not work_summary.evaluate("el=>el.parentElement.open"):
-            work_summary.click()
-        button("Create or link Jira work").click()
-        button("Link existing").click()
-        page.get_by_label("Jira issue key").fill("HW-2")
-        button("Link issue").click()
-        expect(page.get_by_text("Jira work linked",exact=False)).to_contain_text("HW-2")
+        expect(page.locator(".comment").first).to_contain_text("In Progress")
         # Hold an actual old status response while the comparison is changed; it must never reattach work.
         expect(button("Refresh")).to_be_enabled()
         page.evaluate("window.delayNextLive=true")
@@ -261,7 +286,7 @@ try:
         expect(page.locator(".workspace-header")).to_contain_text("Rev A → Rev B")
         page.locator("#workspace-tab-Activity").click()
         expect(page.get_by_text("1 open / 1 comments",exact=False)).to_be_visible()
-        expect(page.locator(".work-list").first.locator("li")).to_have_count(2)
+        expect(page.locator(".work-list").first.locator("li")).to_have_count(1)
         tab("Files").click()
         page.get_by_label("Add to this board").check()
         tab("Jira files").click()

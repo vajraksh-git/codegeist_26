@@ -197,9 +197,16 @@ async function newTask(issue, client, guard, input, boards, sites) {
       : component(boards, pin?.componentRef || input.componentRef);
   const summary=text(input.summary || (pin?'Review '+c.ref+' · '+pin.note.slice(0,180):''),'a summary',240);
   const description=text(input.description ?? pin?.note ?? '', 'a description',4000);
-  const names=[boards.a?.name,boards.b?.name].filter(Boolean);if(!names.length&&boards.art)names.push(boards.art.name);
+  const activeBoard=boards.b||boards.a||boards.art;
+  const boardName=String(activeBoard?.name||issue.key).replace(/\.(kicad_pcb|zip|gbr)$/i,'').replace(/[_ -]rev[_ -]*[a-z0-9]+$/i,'')||issue.key;
+  const comparisonText=boards.a&&boards.b?boards.a.name+' → '+boards.b.name:activeBoard?.name||'';
   const commentRevision=pin?(pin.revisionId===identity.a?boards.a?.name:pin.revisionId===identity.b?boards.b?.name:boards.art?.name):null;
-  const contextText='PCB: '+names.join(' → ')+' · '+c.ref+(commentRevision?' · Discussion on '+commentRevision:'')+' · Jira review '+issue.key;
+  const contextLines=[
+    'Board: '+boardName,
+    comparisonText?'Comparison: '+comparisonText:null,
+    commentRevision&&boards.a&&boards.b?'Comment version: '+commentRevision:null,
+    'Component: '+c.ref,
+  ].filter(Boolean);
   const contextUrl=websiteLink(sites.jira,jiraPath(issue.key));
   const association={comparison:identity,componentRef:c.ref,commentNumber:pin?.number||null};
   const id = JSON.stringify([identity,pin ? 'pin-' + pin.number : [c.ref,summary,description]]);
@@ -211,7 +218,7 @@ async function newTask(issue, client, guard, input, boards, sites) {
         client,
         guard,
         issue,
-        {summary,description,contextText,contextUrl,association,componentRef:c.ref,operation:key,assignee:input.assignee,priority:input.priority},
+        {summary,description,contextLines,contextUrl,association,componentRef:c.ref,operation:key,assignee:input.assignee,priority:input.priority},
         differences(boards),
         markSubmitted,
       ),

@@ -64,7 +64,7 @@ test('UI and MCP task links use website addresses, and project and issue boards 
   const descriptions=tasks.map(t=>t.fields.description.content.flatMap(p=>p.content));
   for(const [index,key] of [issue.key,second.key].entries()){
     const link=descriptions[index].find(item=>item.marks?.length);
-    assert.match(link.text,/Open board Jira issue/);
+    assert.match(link.text,/View in GerberLens/);
     assert.equal(link.marks[0].attrs.href,'https://jira.invalid/browse/'+key);
   }
   descriptions[0].find(item=>item.marks?.length).marks[0].attrs.href='https://api.atlassian.com/browse/'+issue.key;

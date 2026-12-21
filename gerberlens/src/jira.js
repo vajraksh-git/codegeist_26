@@ -193,12 +193,13 @@ export async function createFollowup(client, guard, issue, input, changes, markS
   if (task) choices.push(task);
   let failure;
   for (const type of choices) {
+    const changeLines = changes
+      .filter((d) => d.ref === input.componentRef)
+      .map((d) => 'Change: ' + d.field + ' · ' + d.before + ' → ' + d.after);
     const lines = [
       input.description,
-      input.contextText || 'Board review ' + issue.key + ' · ' + input.componentRef,
-      ...changes
-        .filter((d) => d.ref === input.componentRef)
-        .map((d) => d.field + ' · ' + d.before + ' → ' + d.after),
+      ...(input.contextLines || [input.contextText || ('Board: ' + issue.key + ' · Component: ' + input.componentRef)]),
+      ...changeLines,
     ];
     const fields = {
       project: { id: issue.fields.project.id },
@@ -207,7 +208,12 @@ export async function createFollowup(client, guard, issue, input, changes, markS
       description: {
         type: 'doc',
         version: 1,
-        content: [...lines.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })),...(input.contextUrl?[{type:'paragraph',content:[{type:'text',text:'Open board Jira issue '+issue.key,marks:[{type:'link',attrs:{href:input.contextUrl}}]}]}]:[])],
+        content: [
+          ...lines.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })),
+          ...(input.contextUrl
+            ? [{ type: 'paragraph', content: [{ type: 'text', text: 'View in GerberLens', marks: [{ type: 'link', attrs: { href: input.contextUrl } }] }] }]
+            : []),
+        ],
       },
     };
     if(input.assignee)fields.assignee={accountId:input.assignee};

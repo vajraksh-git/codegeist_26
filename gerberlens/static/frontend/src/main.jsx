@@ -56,6 +56,89 @@ function titleFor(c) {
   if(type==='Connection changed') return c.field+' · Connection changed';
   return type==='Position changed'?type+' · '+c.field.replace('Position · ',''):type==='Other changes'?c.field+' changed':type;
 }
+function initialsFor(name='') {
+  const parts=String(name).trim().split(/\s+/).filter(Boolean);
+  return parts.length?parts.slice(0,2).map(p=>p[0].toUpperCase()).join(''):'?';
+}
+function relativeTime(value) {
+  const time=new Date(value||0).getTime();
+  if(!time)return '—';
+  const diffSec=Math.max(0,Math.floor((Date.now()-time)/1000));
+  if(diffSec<60)return 'just now';
+  if(diffSec<3600)return Math.floor(diffSec/60)+'m ago';
+  if(diffSec<86400)return Math.floor(diffSec/3600)+'h ago';
+  if(diffSec<604800)return Math.floor(diffSec/86400)+'d ago';
+  return new Date(time).toLocaleDateString();
+}
+function SubtaskDialog({ draft, issueKey, busy, onChangeTitle, onSubmit, onCancel }) {
+  const dialogRef=useRef(null);
+  useEffect(()=>{
+    const el=dialogRef.current;
+    if(el && !el.open)el.showModal();
+    return ()=>{if(el?.open)el.close();};
+  },[]);
+  const created=!!draft.result && !draft.associationPending;
+  const submitting=busy==='Creating…';
+  return (
+    <dialog
+      ref={dialogRef}
+      className="task-dialog"
+      aria-labelledby="task-dialog-title"
+      onCancel={e=>{e.preventDefault();if(!submitting)onCancel();}}
+    >
+      <div className="section-head">
+        <h2 id="task-dialog-title">{created?'Jira task created':draft.associationPending?'Save task link':'Create Jira task'}</h2>
+        <button type="button" className="quiet" aria-label="Close dialog" disabled={submitting} onClick={onCancel}>×</button>
+      </div>
+      <p className="task-dialog-meta">
+        <span>Component: <strong>{draft.componentRef}</strong></span>
+        {draft.versionName&&<span>{draft.versionName}</span>}
+        {draft.issueType&&<span>{draft.issueType}</span>}
+        <span>Parent: {issueKey}</span>
+      </p>
+      {created ? (
+        <div className="task-dialog-done">
+          <p role="status">Created <strong>{draft.result}</strong> on {issueKey}.</p>
+          <div className="actions">
+            <button type="button" className="primary" onClick={()=>router.open(jiraPath(draft.result))}>Open in Jira</button>
+            <button type="button" onClick={onCancel}>Done</button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={onSubmit}>
+          <label>
+            Task title
+            <input
+              required
+              autoFocus
+              disabled={submitting||draft.associationPending}
+              maxLength={240}
+              value={draft.summary}
+              onChange={e=>onChangeTitle(e.target.value)}
+            />
+          </label>
+          <div className="task-dialog-comment">
+            <small>From comment</small>
+            <p>{draft.description}</p>
+          </div>
+          {draft.error&&<p className="notice error" role="alert">{draft.error}</p>}
+          {draft.associationPending&&draft.result&&(
+            <p role="status">Created <strong>{draft.result}</strong>. Retry below to save its link without creating another issue.</p>
+          )}
+          <div className="actions">
+            <button type="button" disabled={submitting} onClick={onCancel}>Cancel</button>
+            {draft.result&&draft.associationPending&&(
+              <button type="button" onClick={()=>router.open(jiraPath(draft.result))}>Open in Jira</button>
+            )}
+            <button className="primary" disabled={submitting||!draft.summary.trim()}>
+              {submitting?'Creating…':draft.associationPending?'Retry saving link':'Create Jira task'}
+            </button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
+}
 function LinkedWork({items}) {
   return items.length ? <ul className="work-list">{items.map((t,i)=><li key={(t.key||'hidden')+i}>
     {t.key && <Ticket id={t.key}/>} <span>{t.summary || 'Linked review'}</span> <small>{t.relationship?t.relationship+' · ':''}{t.status}</small>
@@ -72,9 +155,9 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
     [mode,setMode]=useState('b'),[fabricationRevision,setFabricationRevision]=useState('b'),[query,setQuery]=useState(''),[filter,setFilter]=useState('All changes'),
     [selected,setSelected]=useState(''),[inspectBaseline,setInspectBaseline]=useState(false),[selectedField,setSelectedField]=useState(''),[locate,setLocate]=useState(null),
     [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState(()=>({...viewerPreferences.layers})),
-    [workMode,setWorkMode]=useState(''),[target,setTarget]=useState(''),[note,setNote]=useState(''),[commentType,setCommentType]=useState('note');
-  const [refreshing,setRefreshing]=useState(false),[refreshedAt,setRefreshedAt]=useState(null),[refreshError,setRefreshError]=useState(''),[taskDraft,setTaskDraft]=useState(null),[options,setOptions]=useState(null),[assigneeQuery,setAssigneeQuery]=useState(''),[assignees,setAssignees]=useState([]),[optionError,setOptionError]=useState('');
-  const refreshLock=useRef(false),commentRequest=useRef(null);
+    [note,setNote]=useState(''),[commentType,setCommentType]=useState('note');
+  const [refreshing,setRefreshing]=useState(false),[refreshedAt,setRefreshedAt]=useState(null),[refreshError,setRefreshError]=useState(''),[taskDraft,setTaskDraft]=useState(null);
+  const refreshLock=useRef(false),commentRequest=useRef(null),taskSubmitLock=useRef(false);
   const [bottom,setBottom]=useState(viewerPreferences.bottom),[units,setUnits]=useState(viewerPreferences.units),[annotations,setAnnotations]=useState(viewerPreferences.annotations),[net,setNet]=useState(''),[corrections,setCorrections]=useState(viewerPreferences.corrections);
   const [artworkVisibility,setArtworkVisibility]=useState(viewerPreferences.artworkVisibility);
   useEffect(()=>{Object.assign(viewerPreferences,{layers,artworkVisibility,bottom,units,annotations,corrections});},[layers,artworkVisibility,bottom,units,annotations,corrections]);
@@ -113,7 +196,7 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
   function accept(result) {
     setData(result);setLive(null);setFileDetails(null);setFilesError('');
     if(result?.geometryKey&&result.boards){cache.delete(issueKey);cache.set(issueKey,{key:result.geometryKey,boards:result.boards,diff:result.diff});
-      while(cache.size>2)cache.delete(cache.keys().next().value);}setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
+      while(cache.size>2)cache.delete(cache.keys().next().value);}setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);taskSubmitLock.current=false;setRefreshedAt(null);setRefreshError('');
     setMode(result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
   }
   async function load() {
@@ -186,14 +269,20 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
         events.emit(boardChangeEvent,{issueKey}).catch(()=>{});
       } else {
         if(name==='pin'||name==='resolve')setLive(previous=>({...previous,pins:[...(previous?.pins||data?.pins||[]).filter(p=>p.number!==result.number),result].sort((a,b)=>a.number-b.number)}));
-        if(result?.associationPending){setError('Jira issue '+result.key+' was created. Retry to save its PCB association without creating another issue.');return result;}
-        setToast(result?.key?'Jira work linked · '+result.key:name==='pin'?'Comment posted.':'Review updated.');
+        if(name==='task'&&result?.key&&input.number){
+          setLive(previous=>({
+            ...(previous||{}),
+            pins:(previous?.pins||data?.pins||[]).map(p=>p.number===input.number?{...p,task:result.key}:p),
+          }));
+        }
+        if(result?.associationPending){setError('Jira task '+result.key+' was created. Retry to save its link without creating another issue.');return result;}
+        setToast(result?.key?'Jira task created · '+result.key:name==='pin'?'Comment posted.':'Review updated.');
         await refresh(identity,true);
       }
       return result||true;
     } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);return false;} finally{if(mounted.current)setBusy('');lock.current=false;}
   }
-  function pick(ref,field='',fromBaseline=false) {if(lock.current)return;setInspectBaseline(fromBaseline);setPanelCollapsed(false);if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected||inspectBaseline!==fromBaseline){setNet('');setNote('');commentRequest.current=null;}}
+  function pick(ref,field='',fromBaseline=false) {if(lock.current)return;setInspectBaseline(fromBaseline);setPanelCollapsed(false);if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);if(ref!==selected||inspectBaseline!==fromBaseline){setNet('');setNote('');commentRequest.current=null;}}
   const [rovoEnabled,setRovoEnabled]=useState(false);
   useEffect(()=>{
     let current=true;
@@ -221,21 +310,87 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
     try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens',prompt});}
     catch{setRovoEnabled(false);setToast('GerberLens chat is unavailable here.');}
   }
-  async function openTask(pin=null){
-    const ref=pin?.componentRef||selected||'BOARD';
-    setTaskDraft({componentRef:ref,number:pin?.number,summary:'Review '+ref+' on '+issueKey,description:pin?.note||'Inspect '+ref+' on '+issueKey,assignee:'',priority:'',requestId:crypto.randomUUID()});
-    setWorkMode('create');setOptions(null);setOptionError('');setAssigneeQuery('');setAssignees([]);
-    try{setOptions(await call('task-options',{issueKey}));}catch(e){setOptionError(e.message);}
+  const commentVersion=p=>p.revisionId===data?.ids?.art?'Fabrication':p.revisionId===data?.ids?.a?revisionLabel(boards.a?.name):revisionLabel(boards.b?.name);
+  async function openTask(pin){
+    if(!pin||pin.task||busy)return;
+    const ref=pin.componentRef;
+    const snippet=pin.note.length>72?pin.note.slice(0,69).trimEnd()+'…':pin.note;
+    setTaskDraft({
+      number:pin.number,
+      componentRef:ref,
+      versionName:commentVersion(pin),
+      summary:'Review '+ref+' · '+snippet,
+      description:pin.note,
+      issueType:'',
+      requestId:crypto.randomUUID(),
+      result:null,
+      associationPending:false,
+      error:'',
+    });
+    try{
+      const opts=await call('task-options',{issueKey});
+      if(opts?.type)setTaskDraft(prev=>prev&&prev.number===pin.number?{...prev,issueType:opts.type}:prev);
+    }catch{/* Keep dialog usable with backend defaults if metadata read fails. */}
   }
-  useEffect(()=>{if(assigneeQuery.trim().length<2){setAssignees([]);return;}let active=true;const timer=setTimeout(()=>call('assignees',{issueKey,query:assigneeQuery}).then(rows=>{if(active)setAssignees(rows)}).catch(e=>{if(active)setOptionError(e.message)}),300);return()=>{active=false;clearTimeout(timer)};},[assigneeQuery,issueKey]);
+  async function submitTask(e){
+    e.preventDefault();
+    if(!taskDraft||taskSubmitLock.current||!taskDraft.summary.trim())return;
+    taskSubmitLock.current=true;
+    setTaskDraft(prev=>prev?{...prev,error:''}:prev);
+    try{
+      const result=await mutate('task',{
+        number:taskDraft.number,
+        componentRef:taskDraft.componentRef,
+        summary:taskDraft.summary,
+        description:taskDraft.description,
+        requestId:taskDraft.requestId,
+      });
+      if(result?.key){
+        setTaskDraft(prev=>prev?{...prev,result:result.key,associationPending:!!result.associationPending,error:''}:prev);
+      } else {
+        setTaskDraft(prev=>prev?{...prev,error:true}:prev);
+      }
+    } finally {
+      taskSubmitLock.current=false;
+    }
+  }
   async function postComment(e){e.preventDefault();if(!note.trim()||busy)return;const ref=selected||'BOARD';const slot=ref==='BOARD'?(semantic?revision:'art'):boards[revision]?.components.some(c=>c.ref===ref)?revision:'a';
     commentRequest.current ||= crypto.randomUUID();
     const result=await mutate('pin',{componentRef:ref,revision:slot,note,type:commentType,requestId:commentRequest.current});
     if(result){setNote('');commentRequest.current=null;}
   }
-  const commentCard=p=><article className="comment" key={p.number}><p>{p.note}</p><small>{p.author|| (p.origin==='rovo'?'Rovo':'Earlier reviewer')} · {new Date(p.createdAt||0).toLocaleString()} · {p.componentRef} · {({note:'Note',question:'Question',issue:'Issue'}[p.type]||({info:'Note',warning:'Question',blocker:'Issue'}[p.severity])||'Note')} · {p.resolved?'Resolved':'Open'} {p.revisionId===data?.ids?.art?'· Fabrication':p.revisionId===data?.ids?.a?'· '+revisionLabel(boards.a?.name):'· '+revisionLabel(boards.b?.name)}</small>{p.task?<Ticket id={p.task}/>:<button disabled={!!busy||!!taskDraft?.pending} onClick={()=>openTask(p)}>Create Jira task</button>}<button disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number,resolved:!p.resolved})}>{p.resolved?'Reopen':'Resolve'}</button></article>;
-  const composer=<form onSubmit={postComment}><textarea aria-label="Comment text" disabled={!!busy} value={note} onChange={e=>{setNote(e.target.value);commentRequest.current=null;}} placeholder="Add a comment" maxLength={1500}/><select aria-label="Discussion type" value={commentType} onChange={e=>setCommentType(e.target.value)}><option value="note">💬 Note</option><option value="question">? Question</option><option value="issue">⚑ Issue</option></select><button disabled={!identity||!note.trim()||!!busy}>{busy==='Posting…'?'Posting…':'Post comment'}</button></form>;
-  const taskForm=taskDraft&&<form onSubmit={async e=>{e.preventDefault();const result=await mutate('task',taskDraft);if(result?.key){setTaskDraft({...taskDraft,result:result.key,pending:!!result.associationPending});if(!result.associationPending)setWorkMode('done');}}}><label>Task title<input required disabled={!!busy||taskDraft.pending} maxLength={240} value={taskDraft.summary} onChange={e=>setTaskDraft({...taskDraft,summary:e.target.value})}/></label><label>Description<textarea required disabled={!!busy||taskDraft.pending} value={taskDraft.description} onChange={e=>setTaskDraft({...taskDraft,description:e.target.value})}/></label><p>Parent or linked review: <Ticket id={issueKey}/> · {taskDraft.componentRef}</p><label>Priority<select value={taskDraft.priority} onChange={e=>setTaskDraft({...taskDraft,priority:e.target.value})}><option value="">Project default</option>{options?.priorities.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Find assignee<input disabled={!!busy||taskDraft.pending||options?.assigneeAvailable===false} value={assigneeQuery} onChange={e=>{setAssigneeQuery(e.target.value);setTaskDraft({...taskDraft,assignee:''});}} placeholder="Optional name"/></label>{assignees.map(u=><button type="button" key={u.accountId} aria-pressed={taskDraft.assignee===u.accountId} onClick={()=>setTaskDraft({...taskDraft,assignee:u.accountId})}>{u.name}</button>)}{optionError&&<p role="status">{optionError} — defaults remain available.</p>}{taskDraft.result&&<Ticket id={taskDraft.result}/>}<button className="primary" disabled={!!busy||!taskDraft.summary.trim()||!taskDraft.description.trim()}>{busy==='Creating…'?'Creating…':taskDraft.pending?'Retry association':'Create Jira issue'}</button></form>;
+  const commentCard=p=>{
+    const authorName=p.author||(p.origin==='rovo'?'Rovo':'Earlier reviewer');
+    const exactTime=p.createdAt?new Date(p.createdAt).toLocaleString():'';
+    const typeLabel=({note:'Note',question:'Question',issue:'Issue'}[p.type]||({info:'Note',warning:'Question',blocker:'Issue'}[p.severity])||'Note');
+    const linkedTask=p.task?work.find(w=>w.key===p.task):null;
+    return <article className={'comment'+(p.resolved?' is-resolved':'')} key={p.number}>
+      <div className="comment-head">
+        <span className="comment-avatar" aria-hidden="true">{initialsFor(authorName)}</span>
+        <strong className="comment-author">{authorName}</strong>
+        <time className="comment-time" dateTime={p.createdAt||undefined} title={exactTime}>{relativeTime(p.createdAt)}</time>
+        {p.resolved&&<span className="comment-status">Resolved</span>}
+      </div>
+      <p className="comment-body">{p.note}</p>
+      <div className="comment-meta">
+        <span>{p.componentRef}</span>
+        <span>{commentVersion(p)}</span>
+        <span>{typeLabel}</span>
+      </div>
+      <div className="comment-actions">
+        {p.task?(
+          <span className="comment-task">
+            <Ticket id={p.task}/>
+            {linkedTask?.status&&<span className="task-status">{linkedTask.status}</span>}
+          </span>
+        ):(
+          <button type="button" disabled={!!busy} onClick={()=>openTask(p)}>Create Jira task</button>
+        )}
+        <button type="button" className="quiet" disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number,resolved:!p.resolved})}>{p.resolved?'Reopen':'Resolve'}</button>
+      </div>
+    </article>;
+  };
+  const composer=<form className="comment-form" onSubmit={postComment}><textarea aria-label="Comment text" disabled={!!busy} value={note} onChange={e=>{setNote(e.target.value);commentRequest.current=null;}} placeholder="Add a comment" maxLength={1500}/><div className="comment-form-row"><select aria-label="Discussion type" value={commentType} onChange={e=>setCommentType(e.target.value)}><option value="note">Note</option><option value="question">Question</option><option value="issue">Issue</option></select><button type="submit" disabled={!identity||!note.trim()||!!busy}>{busy==='Posting…'?'Posting…':'Post comment'}</button></div></form>;
   const tabs=['Viewer','Changes','Components','Activity','Files'];
   const comparable=!!(boards.a&&boards.b);
   const activeTab=workspaceTab==='Changes'&&!comparable?'Viewer':workspaceTab;
@@ -251,11 +406,7 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
   const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected,baseline:split&&inspectBaseline})} disabled={!board?.components.some(c=>c.ref===selected)&&!((actualMode==='overlay'||split)&&boards.a?.components.some(c=>c.ref===selected))}>Locate</button></div>
             {selectedChanges.filter(c=>!selectedField||c.field===selectedField).map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
             {component&&<details><summary>Part details</summary><p>{component.footprint} · {displayLength(component.x,units)}, {displayLength(component.y,units)} {units} · {component.rotation}° · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net?<button className="ticket" aria-pressed={net===p.net} onClick={()=>setNet(net===p.net?'':p.net)}>{p.net}</button>:'Unconnected'}</p>)}</div></details>}
-            <details><summary>Jira tasks ({matchingWork.length})</summary><div className="section-head">{refreshButton}{refreshedAt&&<small className="refresh-time">Updated {refreshedAt.toLocaleTimeString()}</small>}</div><LinkedWork items={matchingWork}/>
-            <button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>
-            {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button disabled={!!taskDraft?.pending} aria-pressed={workMode==='create'} onClick={()=>openTask()}>Create issue</button></div>
-              {workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected}))setWorkMode('')}}><p>Link work to this comparison. Earlier associations are preserved.</p><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)} placeholder="PROJ-123"/></label><button className="primary" disabled={!!busy}>Link issue</button></form>}
-              </div>}</details>
+            <details><summary>Jira tasks ({matchingWork.length})</summary><div className="section-head">{refreshButton}{refreshedAt&&<small className="refresh-time">Updated {refreshedAt.toLocaleTimeString()}</small>}</div><LinkedWork items={matchingWork}/></details>
             <details><summary>Comments ({comments.filter(p=>p.componentRef===selected&&!p.resolved).length} open / {comments.filter(p=>p.componentRef===selected).length} total)</summary>{comments.filter(p=>p.componentRef===selected).map(commentCard)}{composer}</details>
           </section>) : null;
   const loaded=!!data?.boards;
@@ -268,7 +419,7 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
     </header>
     {loaded&&refreshError&&<p role="alert" className="notice error">Refresh failed: {refreshError} <button disabled={refreshing||!!busy} onClick={()=>refresh(identity,false,true)}>Retry refresh</button> <button disabled={!!busy} onClick={load}>Reload board</button></p>}
     {toast&&<div role="status" className="toast">{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}>×</button></div>}
-    {error&&!importing&&!inlineImportError&&<p className="notice error" role="alert">{error} <button onClick={load}>Reload board</button></p>}
+    {error&&!importing&&!inlineImportError&&!taskDraft&&<p className="notice error" role="alert">{error} <button onClick={load}>Reload board</button></p>}
     {busy&&!importing&&!empty&&activeTab!=='Files'&&<p role="status">{busy}</p>}
 
     {!data?<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>:!data.boards?<section className="empty-stage"><ImportDrawer inline hideTitle data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/></section>:
@@ -291,11 +442,11 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
           {activeTab==='Viewer'&&<><h2>Inspector</h2>{selectedDetails||<p className="muted">Select a component on the board, or open Components to search by reference.</p>}</>}
           {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2>{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div><div className="filters"><input aria-label="Search changes" placeholder="Find on board" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
           {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2>{components.length>0&&<button onClick={()=>downloadBlob(new Blob([bomCsv(inspectionBoard)],{type:"text/csv;charset=utf-8"}),inspectionBoard.name+"-bom.csv")}>Export BOM CSV</button>}</div><input className="component-search" aria-label="Search components" placeholder="Find on board" value={componentSearch} onChange={e=>setComponentSearch(e.target.value)}/>{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=><tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref,'',split&&inspectBaseline)}>{c.ref}</button></td><td>{c.value}</td><td>{c.footprint}</td></tr>)}</tbody></table>:<p className="muted">Fabrication artwork has no component records.</p>}{components.length>0&&!filteredComponents.length&&<p>No matching components.</p>}</>}
-          {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><div className="actions">{refreshButton}</div></div><small>{openCount} open / {comments.length} comments{refreshedAt?' · Updated '+refreshedAt.toLocaleTimeString():''}</small>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">{refreshing&&!live?'Loading comments…':'No comments yet.'}</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Jira tasks</h3><LinkedWork items={work}/><button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>{workMode&&<div className="actions"><button onClick={()=>openTask()}>Create issue</button><button onClick={()=>setWorkMode('link')}>Link existing</button></div>}{workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected||'BOARD'}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)}/></label><button disabled={!!busy}>Link issue</button></form>}{(general.length>0||legacyPins.length>0)&&<details><summary>General Jira tasks and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{legacyPins.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
+          {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><div className="actions">{refreshButton}</div></div><small>{openCount} open / {comments.length} comments{refreshedAt?' · Updated '+refreshedAt.toLocaleTimeString():''}</small>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">{refreshing&&!live?'Loading comments…':'No comments yet.'}</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Jira tasks</h3><LinkedWork items={work}/>{(general.length>0||legacyPins.length>0)&&<details><summary>General Jira tasks and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{legacyPins.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
           {activeTab==='Files'&&<>{filesError?<p role="alert">{filesError} <button onClick={()=>setFileRetry(n=>n+1)}>Retry files</button></p>:!fileDetails&&!data.revisions&&<p role="status">Loading saved versions…</p>}<ImportDrawer inline data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>openSource(f.pageId)}>{f.pageTitle} ↗</button>)}</details></>}
-          {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
         </aside></div>
       </div>
+      {taskDraft&&<SubtaskDialog draft={{...taskDraft,error:taskDraft.error?(error||'Could not create Jira task. Try again.'):''}} issueKey={issueKey} busy={busy} onChangeTitle={summary=>setTaskDraft(prev=>prev?{...prev,summary}:prev)} onSubmit={submitTask} onCancel={()=>{if(busy!=='Creating…'){setTaskDraft(null);if(taskDraft.error)setError('');}}}/>}
     </>}
   </main>
 }

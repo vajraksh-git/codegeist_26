@@ -58,10 +58,20 @@ test('concurrent spatial pins, safe subtask creation, repeat clicks, resolution 
   ]);
   assert.deepEqual([one.number, two.number].sort(), [1, 2]);
   assert.equal((await panel('pins')).data.length, 2);
-  const first = await panel('task', { number: 1 });
-  assert.equal(first.data.key, 'HW-10');
+  const [first, dup] = await Promise.all([
+    panel('task', { number: 1 }),
+    panel('task', { number: 1 }),
+  ]);
+  const createdTask = first.data || dup.data;
+  assert.equal(createdTask.key, 'HW-10');
   assert.equal(tasks[0].fields.parent.key, issue.key);
-  assert.match(JSON.stringify(tasks[0].fields.description), /PA2 → PA5/);
+  const firstDesc = JSON.stringify(tasks[0].fields.description);
+  assert.match(firstDesc, /Board: PowerCtrl/);
+  assert.match(firstDesc, /Comparison: PowerCtrl_RevA\.kicad_pcb → PowerCtrl_RevB\.kicad_pcb/);
+  assert.match(firstDesc, /Component: U1/);
+  assert.match(firstDesc, /Change: .*PA2 → PA5/);
+  assert.match(firstDesc, /View in GerberLens/);
+  assert.doesNotMatch(firstDesc, /[a-f0-9]{64}/);
   assert.equal((await panel('task', { number: 1 })).data.key, 'HW-10');
   assert.equal(tasks.length, 1);
   await panel('resolve', { number: 1 });
@@ -122,7 +132,12 @@ test('discussion retries, reopening, editable Jira task and association failure 
   failNextAssociation();const pending=(await panel('task',draft)).data;assert.ok(pending.associationPending);assert.equal(tasks.length,1);
   const recovered=(await panel('task',draft)).data;assert.equal(recovered.key,pending.key);assert.equal(tasks.length,1);
   assert.equal(tasks[0].fields.summary,'Edited title');assert.equal(tasks[0].fields.priority.id,'1');assert.equal(tasks[0].fields.assignee.accountId,'fixture-assignee');
-  assert.match(JSON.stringify(tasks[0].fields.description),/PowerCtrl_RevA/);assert.doesNotMatch(JSON.stringify(tasks[0].fields.description),/[a-f0-9]{64}/);
+  const descJson=JSON.stringify(tasks[0].fields.description);
+  assert.match(descJson,/Board: PowerCtrl/);
+  assert.match(descJson,/Comment version: PowerCtrl_RevA\.kicad_pcb/);
+  assert.match(descJson,/Component: U1/);
+  assert.match(descJson,/View in GerberLens/);
+  assert.doesNotMatch(descJson,/[a-f0-9]{64}/);
   assert.equal((await panel('pins')).data[0].task,recovered.key);assert.equal((await panel('live')).data.reviewTasks[0].status,'To Do');
   tasks[0].fields.status={name:'In Progress',statusCategory:{key:'indeterminate'}};assert.equal((await panel('live')).data.reviewTasks[0].status,'In Progress');
 });
