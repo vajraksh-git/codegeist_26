@@ -99,7 +99,7 @@ Paths below are relative to the Forge app except for the workspace tracker.
 ## 9 December 2026 · Board review UX and Jira issue scope
 
 - [x] Scoped the panel, Board Hub and MCP health results to visible Jira links, children and explicit board identifiers. Added a regression test for unrelated boards sharing U1.
-- [x] Removed the Hub shortcut and replaced user-facing ECO labels. Muted the Confluence source link and limited the Jira status legend to statuses present on the viewed board.
+- [x] Removed the Hub shortcut and replaced old change-management labels. Muted the Confluence source link and limited the Jira status legend to statuses present on the viewed board.
 - [x] Added component categories in the inspector, diff and canvas. The inspector shows changed pins inline and keeps the full pin list collapsed by default.
 - [x] Renamed the GerberLens PCB Agent and required parsed before/after evidence in its review pin prompt. Existing Forge keys stay registered.
 - [x] Verified 26 Node tests, Vite production build, browser smoke under strict CSP, and Forge lint with no issues.
@@ -116,7 +116,7 @@ Paths below are relative to the Forge app except for the workspace tracker.
 
 - [x] Checkpointed the pre-V2 application and existing tracker in Git at 0da0fb9.
 - [x] Added hashed revision registration, structured Jira and Confluence contracts, deterministic impact findings, evidence applicability and a policy-based human approval gate.
-- [x] Added the Release Command Center, component investigation links, ECO Coordinator, release-context read and reviewed MCP evidence submission.
+- [x] Added the Release Command Center, component investigation links, GerberLens agent, release-context read and reviewed MCP evidence submission.
 - [x] Added an isolated robotics scenario, firmware config checker, guided setup and implementation documentation.
 - [x] 33 Node tests passed, including mocked Jira/Confluence workflows. Vite build and production browser smoke passed. Upgraded development installation with the two requested Graph scopes.
 - [ ] Live test the V2 Jira, Confluence, Graph, Rovo and IDE workflow using a dedicated demo project. Confirm access denial with a second account.
@@ -152,7 +152,7 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - Final commit 80e7722 deployed as development 4.9.0, Runs on Atlassian eligible. Main untouched; final local screenshots and actual 4.8 desktop Rovo sidebar inspected before deploying. Read-only final PD-7 opened with eight changes and Rovo visible. No live mutations or new scopes.
 
 ## Rovo / MCP integration audit and focused improvements
-- Retained GerberLens ECO Coordinator and all seven existing shared action/MCP keys; no CSS, comparison workflow, scope or storage schema changes.
+- Retained GerberLens GerberLens agent and all seven existing shared action/MCP keys; no CSS, comparison workflow, scope or storage schema changes.
 - Ask Rovo now supplies issue, board identity, revision filenames/hashes and selected exact change evidence. Instructions distinguish measured facts, documented reasons and investigative leads.
 - Added optional component-focused reads and exact revision guards, revision-scoped Jira work, and correlation IDs in responses and compact logs. Existing read result fields remain compatible.
 - 40/40 local Node tests, Vite build and Forge lint passed. Forge 16.1.0 printed only its newer CLI availability notice. Local MotorCtrl A/B through the mocked Forge transport and actual parser returned U1 pads 18 and 48 TIM1_CH1 → TIM1_CH2; no Jira task created. A read-only demonstration firmware fixture flags both old expectations for investigation. No production firmware tested.
@@ -227,3 +227,10 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - Fresh Jira issue status is returned once per explicitly linked issue with a read timestamp. Diff and document responses do not provide competing status fields. Verified baseline live PD-7: PD-18 and PD-20 are To Do; other explicitly linked tasks are Done or In Progress. The prior generated response was unavailable for reconstructing the precise mismatch.
 - Authenticated baseline PD-7 and PD-9 showed separate board identities and reversed U1 net changes on pads 18 and 48, with no linked work on PD-9. PD-5 initially rejected the saved source check; slot-by-slot identity matching now avoids false mismatches from KVS key ordering while preserving byte checks.
 - 50/50 tests, compiled browser smoke including the contextual bridge payload, and Vite build passed. Forge lint completed without issues.
+
+## Performance and release-readiness pass
+
+- Development 5.2.0 baseline authenticated Board Activity for PD-7 returned in 6,172, 2,748 and 2,783 ms end to end. Existing grouped Forge logs contained invocation IDs and completion times without handler durations. This pass adds duration-only structured logging for viewer resolvers and existing MCP actions.
+- In `node tests/benchmark-viewer.mjs`, medians of five warm runs with 10 ms of simulated latency per Jira or Confluence REST call were 155.1 → 62.6 ms for the board list, 155.1 → 62.2 ms for a cold board open, 154.6 → 61.9 ms for an unchanged reopen, and 171.4 → 93.5 ms for Activity. These are fixture timings rather than Atlassian network measurements. Board list calls fell from 10 to 4 and board open calls from 13 to 4. Activity kept 11 reads and overlaps independent requests.
+- The warm response fell from 15,342 to 1,418 bytes in the fixture. It omits geometry only after rechecking source access and confirming an exact cache key. The current Jira frame retains at most two parsed boards. No cache persists across browser reloads or installations. Cold decode/parse/diff ran at 12.8 ms before and 15.2 ms after in separate fixture runs, so no parser speedup is claimed.
+- Initial entry JavaScript fell from about 282.4 kB to 255.0 kB. Larger parser chunks were already deferred. Board canvas, layer panel and import controls now load on demand. Updating a change filter leaves the canvas untouched when camera, geometry and overlays are unchanged.

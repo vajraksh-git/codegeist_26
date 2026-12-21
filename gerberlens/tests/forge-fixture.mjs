@@ -12,7 +12,8 @@ const rows = new Map(),
   tasks = [];
 export const libraryFiles = new Map();
 export const additionalIssues=new Map();
-let canReadLibrary = true;
+let canReadLibrary = true, restDelayMs = 0;
+const pause = () => new Promise(resolve => setTimeout(resolve, restDelayMs));
 export async function seedLibrary() {
   for (const [id, name] of [
     ['att11', 'PowerCtrl_RevA.kicad_pcb'],
@@ -83,6 +84,7 @@ const kvs = {
         return this;
       },
       async getMany() {
+        storageReads.push({key:prefix,query:true,bytes:0});
         return {
           results: [...rows].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
         };
@@ -107,6 +109,7 @@ function client(actor) {
   return {
     async requestConfluence(path) {
       calls.push([actor, path]);
+      if(restDelayMs) await pause();
       if (!canReadLibrary && actor !== 'app') return reply({}, 403);
       const url = new URL(path, 'https://jira.invalid');
       if (url.pathname === '/wiki/api/v2/pages/71' && url.searchParams.has('body-format')) {
@@ -135,6 +138,7 @@ function client(actor) {
     },
     async requestJira(path, opts = {}) {
       calls.push([actor, path]);
+      if(restDelayMs) await pause();
       const url = new URL(path, 'https://jira.invalid'),
         endpoint = url.pathname.slice('/rest/api/3/'.length);
       if(endpoint==='myself')return reply({displayName:'Fixture reviewer'});
@@ -269,6 +273,7 @@ const panel = async(functionKey, payload = {}, projectOnly = false) => {
 export { api, ctx, issue, files, tasks, calls, panel };
 export function configure(options) {
   canReadLibrary = options.canReadLibrary ?? canReadLibrary;
+  restDelayMs = options.restDelayMs ?? restDelayMs;
   allow = options.allow ?? allow;
   loseReply = options.loseReply ?? loseReply;
   subAvailable = options.subAvailable ?? subAvailable;
@@ -279,6 +284,7 @@ export function reset() {
   libraryFiles.clear();
   additionalIssues.clear();
   canReadLibrary = true;
+  restDelayMs = 0;
   rows.clear();
   calls.length = 0;
   files.clear();

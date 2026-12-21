@@ -1,20 +1,31 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, router, view, rovo, Modal } from '@forge/bridge';
-import Board from './Board';
-import LayerPanel from './LayerPanel';
 import { availableLayers } from './viewer-layers.mjs';
 import { bomCsv, downloadBlob } from './viewer-export.mjs';
 import { displayLength } from './viewer-geometry.mjs';
 import { componentCategory } from './component-category.mjs';
-import ImportDrawer from './ImportDrawer';
 import { uploadHardware } from './upload';
 import './style.css';
+const Board = lazy(() => import('./Board'));
+const LayerPanel = lazy(() => import('./LayerPanel'));
+const ImportDrawer = lazy(() => import('./ImportDrawer'));
+const emptyList = Object.freeze([]);
+const emptyMap = Object.freeze({});
 
 const viewerPreferences = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {} };
 async function call(name, input = {}) {
-  const response = await invoke(name, input);
-  if (response?.error) throw Error(response.error);
+  // Bound abandoned reads without cancelling or retrying a mutation.
+  const read = ['panel','file-details','hub','live'].includes(name);
+  let timer;
+  let response;
+  try {
+    const request=invoke(name,input);
+    response=read?await Promise.race([request,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('Jira took too long to respond. Try again.')),25000);
+    })]):await request;
+  } finally {clearTimeout(timer);}
+  if (response?.error) throw Object.assign(Error(response.error),{code:response.code,status:response.status});
   if (response.data?.sourcePack) {
     const { openReview } = await import('../../../src/pcb/open-review.mjs');
     return openReview(response.data);
@@ -48,7 +59,11 @@ function LinkedWork({items}) {
     {t.key && <Ticket id={t.key}/>} <span>{t.summary || 'Linked review'}</span> <small>{t.relationship?t.relationship+' · ':''}{t.status}</small>
   </li>)}</ul> : <p className="muted">No associated Jira work.</p>;
 }
-function Review({issueKey,startImport=false}) {
+function Review({issueKey,startImport=false,boardName,geometryCache}) {
+  const localGeometry=useRef(new Map());
+  const cache=geometryCache||localGeometry.current;
+  const pendingLoad=useRef(null);
+  const [fileDetails,setFileDetails]=useState(null),[filesError,setFilesError]=useState(''),[fileRetry,setFileRetry]=useState(0);
   const [workspaceTab,setWorkspaceTab]=useState(startImport?'Files':'Viewer'),[componentSearch,setComponentSearch]=useState(''),[panelCollapsed,setPanelCollapsed]=useState(false);
   const [data,setData]=useState(null),[live,setLive]=useState(null),[error,setError]=useState(''),
     [busy,setBusy]=useState(''),[toast,setToast]=useState(''),[importing,setImporting]=useState(false),
@@ -63,43 +78,59 @@ function Review({issueKey,startImport=false}) {
   useEffect(()=>{Object.assign(viewerPreferences,{layers,artworkVisibility,bottom,units,annotations,corrections});},[layers,artworkVisibility,bottom,units,annotations,corrections]);
   const lock=useRef(false), epoch=useRef(0), mounted=useRef(true);
   const identity=data?.boardId?{boardId:data.boardId,a:data.ids?.a||null,b:data.ids?.b||null,...(!data.ids?.a&&!data.ids?.b&&data.ids?.art?{art:data.ids.art}:{})}:undefined;
-  const boards=data?.boards || {}, changeSet=data?.diff || [];
+  const boards=data?.boards || emptyMap, changeSet=data?.diff || emptyList;
   const actualMode=['overlay','split'].includes(mode) && !(boards.a&&boards.b)?(boards.b?'b':boards.a?'a':'art'):mode;
   const semantic=boards.b||boards.a;
   const artworkAvailable=boards.art && (!semantic || (data.fabrication?.boardId===data.boardId && data.fabrication?.artifact===data.ids.art && data.ids?.[fabricationRevision]===data.fabrication?.revision));
   const split=actualMode==='split';
   const board=actualMode==='overlay'||split?boards.b:actualMode==='art'&&!artworkAvailable?null:boards[actualMode];
   const artifactKey=JSON.stringify(data?.ids?.art || null);
-  const layerOverrides=corrections[artifactKey]||{};
-  const layerToggles=actualMode==='art'?(artworkVisibility[artifactKey]||{}):layers;
+  const layerOverrides=corrections[artifactKey]||emptyMap;
+  const layerToggles=actualMode==='art'?(artworkVisibility[artifactKey]||emptyMap):layers;
   const updateLayerToggles=update=>{
     if(actualMode==='art')setArtworkVisibility(prev=>({...prev,[artifactKey]:update(prev[artifactKey]||{})}));
     else setLayers(update);
   };
   const layerEntries=availableLayers(board,actualMode==='overlay'||split?boards.a:null,layerOverrides);
-  const cameraBounds=board?.format==='kicad'&&boards.a&&boards.b?boards.a.bounds.map((n,i)=>i<2?Math.min(n,boards.b.bounds[i]):Math.max(n,boards.b.bounds[i])):board?.bounds;
+  const cameraBounds=useMemo(()=>board?.format==='kicad'&&boards.a&&boards.b?boards.a.bounds.map((n,i)=>i<2?Math.min(n,boards.b.bounds[i]):Math.max(n,boards.b.bounds[i])):board?.bounds,[board,boards.a,boards.b]);
   const correctLayer=(id,kind)=>setCorrections(prev=>({...prev,[artifactKey]:{...prev[artifactKey],[id]:kind}}));
   const changes=changeSet.filter(c=>(filter==='All changes'||category(c)===filter) && [c.ref,c.field,c.before,c.after,titleFor(c)].join(' ').toLowerCase().includes(query.toLowerCase()));
   const inspectionBoard=split&&inspectBaseline?boards.a:board;
   const component=inspectionBoard?.components.find(c=>c.ref===selected)||semantic?.components.find(c=>c.ref===selected)||boards.a?.components.find(c=>c.ref===selected);
   const selectedChanges=changeSet.filter(c=>c.ref===selected);
   const revision=actualMode==='a'||(split&&inspectBaseline)||!boards.b?'a':'b';
-  const comments=live?.pins||data?.pins||[];
+  const comments=live?.pins||data?.pins||emptyList;
   const revisionPins=slot=>comments.filter(p=>p.componentRef!=='BOARD'&&p.revisionId===data?.ids?.[slot]);
-  const pins=revisionPins(split?'b':revision);
+  const pins=useMemo(()=>revisionPins(split?'b':revision),[comments,split,revision,data?.ids]);
+  const baselinePins=useMemo(()=>split&&annotations?revisionPins('a'):emptyList,[comments,split,annotations,data?.ids]);
   const openCount=comments.filter(p=>!p.resolved).length;
   const work=live?.reviewTasks||[];
   const general=live?.generalJiraWork||[];
+  const legacyPins=live?.legacyPins||data?.legacyPins||emptyList;
   const matchingWork=work.filter(w=>w.refs?.includes(selected));
   function accept(result) {
-    setData(result);setLive(null);setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
+    setData(result);setLive(null);setFileDetails(null);setFilesError('');
+    if(result?.geometryKey&&result.boards){cache.delete(issueKey);cache.set(issueKey,{key:result.geometryKey,boards:result.boards,diff:result.diff});
+      while(cache.size>2)cache.delete(cache.keys().next().value);}setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
     setMode(result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
   }
   async function load() {
-    if(lock.current)return;
+    if(lock.current||pendingLoad.current)return;
     const generation=++epoch.current;
-    try {const result=await call('panel',{issueKey});if(generation===epoch.current)accept(result);}
-    catch(e){if(generation===epoch.current)setError(e.message)}
+    const cached=cache.get(issueKey);
+    const request=call('panel',{issueKey,viewerOnly:true,geometryKey:cached?.key});
+    pendingLoad.current=request;
+    try {
+      let result=await request;
+      if(generation!==epoch.current)return;
+      if(result.geometryUnchanged)result={...result,boards:cached.boards,diff:cached.diff};
+      if(!result.boards)cache.delete(issueKey);
+      setError(result.stale?'A board source is unavailable. Reopen with accessible files.':'');
+      accept(result);
+    } catch(e){if(generation===epoch.current){cache.delete(issueKey);setError(e.message);
+      if([401,403,404].includes(e.status)){setData(null);setLive(null);}
+    }}
+    finally{if(pendingLoad.current===request)pendingLoad.current=null;}
   }
   async function refresh(expected=identity,duringMutation=false,manual=false) {
     if((lock.current&&!duringMutation)||(refreshLock.current&&!duringMutation))return;
@@ -112,11 +143,29 @@ function Review({issueKey,startImport=false}) {
       if(JSON.stringify(result.comparison)===JSON.stringify(expected)){
         setLive(result);setRefreshedAt(new Date());if(manual)setToast('Board refreshed.');
       }
-    } catch(e){if(mounted.current&&generation===epoch.current)setRefreshError(e.message);}
+    } catch(e){if(mounted.current&&generation===epoch.current){
+      setRefreshError(e.message);
+      if([401,403,404].includes(e.status)||e.code==='SOURCE_UNAVAILABLE'){
+        cache.delete(issueKey);setData(null);setLive(null);
+      }
+    }}
     finally{if(generation===epoch.current){refreshLock.current=false;setRefreshing(false);}}
   }
   useEffect(()=>{mounted.current=true;setData(null);setLive(null);load();return()=>{mounted.current=false;epoch.current++}},[issueKey]);
-  useEffect(()=>{if(data?.boards)refresh();},[data]);
+  useEffect(()=>{
+    if(data?.boards && (workspaceTab==='Activity'||selected) && !live && !refreshError)refresh();
+  },[data,workspaceTab,selected]);
+  useEffect(()=>{
+    if(workspaceTab!=='Files'||!data?.boards||data.revisions||fileDetails||!identity)return;
+    let active=true;
+    setFilesError('');
+    call('file-details',{issueKey,expectedComparison:identity}).then(result=>{
+      if(!active)return;
+      if(result.changed)setFilesError('The active comparison changed. Reload the board and try again.');
+      else setFileDetails(result);
+    }).catch(e=>{if(active)setFilesError(e.message);});
+    return()=>{active=false;};
+  },[data,workspaceTab,fileRetry]);
   useEffect(()=>{if(!toast)return;const id=setTimeout(()=>setToast(''),4500);return()=>clearTimeout(id)},[toast]);
   async function mutate(name,input={}) {
     if(lock.current)return false;
@@ -143,7 +192,7 @@ function Review({issueKey,startImport=false}) {
     rovo.isEnabled().then(enabled=>{if(current)setRovoEnabled(enabled===true);}).catch(()=>{});
     return ()=>{current=false;};
   },[]);
-  const activeComparisonId=data?.comparisons?.find(c=>c.available&&c.comparison?.boardId===identity?.boardId&&
+  const activeComparisonId=data?.activeComparisonId||data?.comparisons?.find(c=>c.available&&c.comparison?.boardId===identity?.boardId&&
     c.comparison?.a===identity?.a&&c.comparison?.b===identity?.b&&c.comparison?.art===identity?.art)?.comparisonId;
   async function askRovo(){
     if(!activeComparisonId || !identity) return;
@@ -197,7 +246,7 @@ function Review({issueKey,startImport=false}) {
             <details><summary>Comments ({comments.filter(p=>p.componentRef===selected&&!p.resolved).length} open / {comments.filter(p=>p.componentRef===selected).length} total)</summary>{comments.filter(p=>p.componentRef===selected).map(commentCard)}{composer}</details>
           </section>) : null;
   return <main className="comparison">
-    <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||'PCB Viewer'}</h1>
+    <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||boardName||'PCB Viewer'}</h1>
       {semantic&&<p>{boards.a&&boards.b?revisionLabel(boards.a.name)+' → '+revisionLabel(boards.b.name):revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}{refreshedAt&&<p className="refresh-time">Last refreshed {refreshedAt.toLocaleTimeString()}</p>}</div>
       <div className="actions"><button disabled={!data||!!busy} onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Add revision</button><button disabled={!data?.boards||!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button>{rovoEnabled&&board&&activeComparisonId&&<button className="quiet board-chat" onClick={askRovo}>Ask about this board</button>}</div>
     </header>
@@ -206,18 +255,18 @@ function Review({issueKey,startImport=false}) {
     {error&&!importing&&<p className="notice error" role="alert">{error} <button onClick={load}>Reload board</button></p>}
     {busy&&!importing&&<p role="status">{busy}</p>}
 
-    {!data?<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>:!data.boards?<section className="empty-stage"><h2>Open a PCB</h2><p>Choose one board file to inspect, or two revisions to compare.</p><ImportDrawer inline data={{...data,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/></section>:
+    {!data?<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>:!data.boards?<section className="empty-stage"><h2>Open a PCB</h2><p>Choose one board file to inspect, or two revisions to compare.</p><ImportDrawer inline data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/></section>:
     <>
       {!identity&&semantic&&<p>Register the source revisions before recording work. <button onClick={async()=>{try{await call('register-revisions',{issueKey});await load()}catch(e){setError(e.message)}}}>Register revisions</button></p>}
-      <nav className="workspace-tabs" role="tablist" aria-label="Board workspace">{tabs.map((tab,i)=><button key={tab} id={'workspace-tab-'+tab} role="tab" aria-selected={activeTab===tab} aria-controls="workspace-panel" disabled={tab==='Changes'&&!comparable} tabIndex={activeTab===tab?0:-1} onClick={()=>activateTab(tab)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const enabled=tabs.filter(t=>t!=='Changes'||comparable);const index=enabled.indexOf(tab);const next=e.key==='Home'?enabled[0]:e.key==='End'?enabled.at(-1):enabled[(index+(e.key==='ArrowRight'?1:enabled.length-1))%enabled.length];activateTab(next);document.getElementById('workspace-tab-'+next)?.focus();}}}>{tab}{tab==='Changes'&&comparable?' ('+changeSet.length+')':tab==='Activity'?' ('+openCount+')':''}</button>)}</nav>
+      <nav className="workspace-tabs" role="tablist" aria-label="Board workspace">{tabs.map((tab,i)=><button key={tab} id={'workspace-tab-'+tab} role="tab" aria-selected={activeTab===tab} aria-controls="workspace-panel" disabled={tab==='Changes'&&!comparable} tabIndex={activeTab===tab?0:-1} onClick={()=>activateTab(tab)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const enabled=tabs.filter(t=>t!=='Changes'||comparable);const index=enabled.indexOf(tab);const next=e.key==='Home'?enabled[0]:e.key==='End'?enabled.at(-1):enabled[(index+(e.key==='ArrowRight'?1:enabled.length-1))%enabled.length];activateTab(next);document.getElementById('workspace-tab-'+next)?.focus();}}}>{tab}{tab==='Changes'&&comparable?' ('+changeSet.length+')':tab==='Activity'&&(live||data.pins)?' ('+openCount+')':''}</button>)}</nav>
       <div className={'viewer-workspace'+(panelCollapsed?' panel-collapsed':'')}>
         <section className="viewer">
           <div className="section-head"><h2>Board</h2><div className="view-strip" aria-label="Board views">{[['a',revisionLabel(boards.a?.name)],['b',revisionLabel(boards.b?.name)],['overlay','Compare'],['split','Side by side']].filter(([m])=>['overlay','split'].includes(m)?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
           {comparable&&actualMode!=='art'&&<p className="comparison-sources"><strong>Baseline</strong> {boards.a.name} <span>→</span> <strong>Candidate</strong> {boards.b.name}</p>}
-          {board?<Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} cameraBounds={cameraBounds} old={actualMode==='overlay'?boards.a:null} sideBySide={split?boards.a:null} baselinePins={split&&annotations?revisionPins('a'):[]} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?[]:pins} onSelect={(ref,baseline)=>pick(ref,'',baseline)}/>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
+          {board?<Suspense fallback={<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>}><Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} cameraBounds={cameraBounds} old={actualMode==='overlay'?boards.a:null} sideBySide={split?boards.a:null} baselinePins={baselinePins} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?emptyList:pins} onSelect={(ref,baseline)=>pick(ref,'',baseline)}/></Suspense>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
           <div className="viewer-footer">{net&&<span>Highlighted net: {net} <button onClick={()=>setNet('')}>Clear net</button></span>}{board?.format==='kicad'&&<label><input type="checkbox" checked={annotations} onChange={e=>setAnnotations(e.target.checked)}/>Comments on canvas</label>}{(actualMode==='overlay'||split)&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span><label><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Focus changes</label></>}
             <details><summary>Layers and fabrication</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
-              <LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer}/>
+              <Suspense fallback={<p>Loading layers…</p>}><LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer}/></Suspense>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details>
           </div>
 
@@ -226,8 +275,8 @@ function Review({issueKey,startImport=false}) {
           {activeTab==='Viewer'&&<><h2>Inspector</h2>{selectedDetails||<p className="muted">Select a component on the board, or open Components to search by reference.</p>}</>}
           {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2>{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div><div className="filters"><input aria-label="Search changes" placeholder="Search references, values or nets" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
           {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2>{components.length>0&&<button onClick={()=>downloadBlob(new Blob([bomCsv(inspectionBoard)],{type:"text/csv;charset=utf-8"}),inspectionBoard.name+"-bom.csv")}>Export BOM CSV</button>}</div><input className="component-search" aria-label="Search components" placeholder="Find reference, value, footprint or net" value={componentSearch} onChange={e=>setComponentSearch(e.target.value)}/>{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=><tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref,'',split&&inspectBaseline)}>{c.ref}</button></td><td>{c.value}</td><td>{c.footprint}</td></tr>)}</tbody></table>:<p className="muted">Fabrication artwork has no component records.</p>}{components.length>0&&!filteredComponents.length&&<p>No matching components.</p>}</>}
-          {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><small>{openCount} open / {comments.length} comments</small></div>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">No comments yet.</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Associated Jira work</h3><LinkedWork items={work}/><button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>{workMode&&<div className="actions"><button onClick={()=>openTask()}>Create issue</button><button onClick={()=>setWorkMode('link')}>Link existing</button></div>}{workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected||'BOARD'}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)}/></label><button disabled={!!busy}>Link issue</button></form>}{(general.length>0||data.legacyPins?.length>0)&&<details><summary>General Jira work and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{data.legacyPins?.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
-          {activeTab==='Files'&&<><ImportDrawer inline data={{...data,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details></>}
+          {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><small>{openCount} open / {comments.length} comments</small></div>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">{refreshing&&!live?'Loading comments…':'No comments yet.'}</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Associated Jira work</h3><LinkedWork items={work}/><button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>{workMode&&<div className="actions"><button onClick={()=>openTask()}>Create issue</button><button onClick={()=>setWorkMode('link')}>Link existing</button></div>}{workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected||'BOARD'}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)}/></label><button disabled={!!busy}>Link issue</button></form>}{(general.length>0||legacyPins.length>0)&&<details><summary>General Jira work and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{legacyPins.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
+          {activeTab==='Files'&&<>{filesError?<p role="alert">{filesError} <button onClick={()=>setFileRetry(n=>n+1)}>Retry files</button></p>:!fileDetails&&!data.revisions&&<p role="status">Loading saved revisions…</p>}<ImportDrawer inline data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details></>}
           {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
         </aside></div>
       </div>
@@ -246,14 +295,16 @@ function Hub() {
   const [data,setData]=useState(null),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),[inspectBaseline,setInspectBaseline]=useState(false),
     [adding,setAdding]=useState(false),[issue,setIssue]=useState(''),[issueQuery,setIssueQuery]=useState(''),[error,setError]=useState('');
   const [issueResults,setIssueResults]=useState([]);
+  const geometryCache=useRef(new Map());
   useEffect(()=>{if(!adding || !issueQuery.trim()){setIssueResults([]);return;}let active=true;const timer=setTimeout(()=>call('search-review-issues',{query:issueQuery}).then(r=>{if(active)setIssueResults(r)}).catch(e=>{if(active)setError(e.message)}),300);return ()=>{active=false;clearTimeout(timer)};},[adding,issueQuery]);
   const refresh=()=>call('hub',{compact:true}).then(r=>{setData(r);setError('')}).catch(e=>setError(e.message));
   useEffect(()=>{refresh();},[]);
   if(selected) return <main className="hardware-page"><button className="back-link" onClick={()=>{setSelected('');refresh();}}>← Back</button>
-    <Review key={selected} issueKey={selected} startImport={adding} onHubRefresh={refresh}/></main>;
+    <Review key={selected} issueKey={selected} startImport={adding} geometryCache={geometryCache.current} boardName={friendlyName(data?.boards.find(board=>board.issueKey===selected)?.name)}/></main>;
   return <main className="hardware-list">
     <header><button className="primary" onClick={()=>setAdding(v=>!v)}>Import PCB</button></header>
     {error && <p role="alert">{error} <button onClick={refresh}>Retry</button></p>}
+    {data?.unavailableCount>0 && <p role="status">Some boards couldn’t be checked. <button onClick={refresh}>Retry</button></p>}
     {adding && <form onSubmit={e=>{e.preventDefault();setAdding(!data?.boards.some(b=>b.issueKey===issue));setSelected(issue);}}>
       <label>Search Jira issues<input aria-label="Find Jira issue" value={issueQuery} onChange={e=>{setIssueQuery(e.target.value);setIssue('')}} placeholder="Issue key or summary"/></label>
       <div className="issue-picker">{issueResults.map(i=><button type="button" key={i.key} aria-pressed={issue===i.key} onClick={()=>setIssue(i.key)}>{i.key} · {i.summary}</button>)}</div>
@@ -264,7 +315,7 @@ function Hub() {
       <button className="review-row" key={b.issueKey} onClick={()=>{setAdding(false);setSelected(b.issueKey);}}>
         <img src="./icon.svg" alt=""/><span><strong>{friendlyName(b.name)}</strong>
         <small>{b.issueKey}{b.summary && b.summary!==b.issueKey?' · '+b.summary:''} · {b.filenames?.map(revisionLabel).join(' → ') || 'Fabrication'} · {b.flags} changes</small>
-        <span className="review-status">{b.reviewTasks?.length ? b.reviewTasks.length+' linked Jira work item'+(b.reviewTasks.length===1?'':'s') : 'No associated work'}</span></span><span aria-hidden="true">›</span>
+</span><span aria-hidden="true">›</span>
       </button>)}
   </main>;
 }
@@ -297,4 +348,4 @@ function App() {
     <Hub projectKey={ctx.extension.project.key} />
   );
 }
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(<Suspense fallback={<p className="loading">Loading GerberLens…</p>}><App /></Suspense>);

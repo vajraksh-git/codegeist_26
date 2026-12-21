@@ -29,10 +29,17 @@ window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
   if(op==='invoke') {
     if(args.functionKey==='pin'&&window.failNextComment){window.failNextComment=false;return {error:'Fixture comment persistence failed'};}
     const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
+    if(args.functionKey==='panel')window.lastPanelWarm=result.data?.geometryUnchanged===true;
     if(args.functionKey==='live' && window.delayNextLive){window.delayNextLive=false; await new Promise(resolve=>window.releaseLive=resolve);}
     return result;
   }
 }};
+window.pcbPaints=0;
+const clearCanvas=CanvasRenderingContext2D.prototype.clearRect;
+CanvasRenderingContext2D.prototype.clearRect=function(...args){
+  if(this.canvas.hasAttribute('data-camera'))window.pcbPaints++;
+  return clearCanvas.apply(this,args);
+};
 window.violations=[];
 document.addEventListener('securitypolicyviolation',e=>window.violations.push([e.violatedDirective,e.blockedURI,e.sourceFile,e.lineNumber,e.columnNumber,e.sample]));
 """
@@ -147,8 +154,12 @@ try:
         page.wait_for_function("()=>document.querySelector('canvas').width>200")
         before=page.evaluate("window.invocations.length")
         camera=canvas.get_attribute("data-camera")
+        page.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        paints=page.evaluate('window.pcbPaints')
         page.get_by_label("Change category").select_option("Connection changed")
         expect(page.locator(".finding-row")).to_have_count(1)
+        page.evaluate("()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+        assert page.evaluate('window.pcbPaints')==paints
         page.locator(".finding-row").first.click()
         expect(page.locator(".context-details")).to_contain_text("PA5")
         assert canvas.get_attribute("data-camera")==camera
@@ -165,7 +176,8 @@ try:
         assert canvas.get_attribute("data-camera")==moved
         button("Locate").click()
         button("Fit").click()
-        assert page.evaluate("window.invocations.length")==before
+        activity_calls=page.evaluate("window.invocations.slice(%d)" % before)
+        assert activity_calls in ([],["live"]),activity_calls
         page.get_by_text("Comments (0 open / 0 total)",exact=True).click()
         expect(button("Post comment")).to_be_disabled()
         page.get_by_label("Comment text").fill("Inspect net assignment")
@@ -176,6 +188,10 @@ try:
         expect(page.get_by_label("Comment text")).to_have_value("Inspect net assignment")
         button("Post comment").click()
         expect(page.get_by_text("Inspect net assignment",exact=True).first).to_be_visible()
+        button('Resolve').click()
+        expect(button('Reopen')).to_be_enabled()
+        button('Reopen').click()
+        expect(button('Resolve')).to_be_enabled()
         work_summary=page.locator(".context-details summary").filter(has_text="Associated Jira work")
         if not work_summary.evaluate("el=>el.parentElement.open"):
             work_summary.click()
@@ -184,6 +200,10 @@ try:
         page.get_by_label("Task title").fill("Editable fixture task")
         button("Create Jira issue").click()
         expect(page.get_by_text("Jira work linked",exact=False)).to_be_visible()
+        assert page.evaluate("""async ()=> (await (await fetch('/invoke',{method:'POST',body:JSON.stringify({functionKey:'test-external-status',payload:{issueKey:'HW-10'}})})).json()).data""")
+        expect(button('Refresh')).to_be_enabled()
+        button('Refresh').click()
+        expect(page.locator('.context-details .work-list')).to_contain_text('In Progress')
         page.locator(".finding-row").filter(has_text="J1").first.click()
         work_summary=page.locator(".context-details summary").filter(has_text="Associated Jira work")
         if not work_summary.evaluate("el=>el.parentElement.open"):
@@ -283,6 +303,7 @@ try:
                 page.screenshot(path=str(evidence_path/f"{theme}-{width}-board-list.png"))
             page.locator(".review-row").first.click()
             expect(page.locator("#workspace-tab-Viewer")).to_have_attribute("aria-selected","true")
+            assert page.evaluate('window.lastPanelWarm')
         # Exercise the real MotorCtrl pair when the local reference files are present.
         motor=root.parent/"pcbs"
         if (motor/"MotorCtrl_RevA.kicad_pcb").exists() and (motor/"MotorCtrl_RevB.kicad_pcb").exists():
@@ -303,6 +324,11 @@ try:
             expect(page.locator(".context-details")).to_contain_text("TIM1_CH2")
             page.locator(".context-details").scroll_into_view_if_needed()
             page.screenshot(path=str(evidence_path/"clean-context.png"))
+        page.reload()
+        expect(page.locator('.review-row').first).to_be_visible()
+        page.locator('.review-row').first.click()
+        expect(page.locator('canvas')).to_be_visible()
+        assert not page.evaluate('window.lastPanelWarm')
         assert not page.evaluate("window.violations"),page.evaluate("window.violations")
         assert not errors,errors
         print("Passed viewer-first list and five tabs, single-file and comparison imports, comments/tasks, historical switching, responsive light/dark widths, keyboard navigation and CSP.")

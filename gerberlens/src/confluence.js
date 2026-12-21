@@ -110,7 +110,7 @@ export async function listSources(issue, client, { searchQuery = '', pageId, sea
 }
 // A review may combine Jira and several Confluence pages. Recheck the caller's access
 // to each selected file before returning any cached geometry, pins or project counts.
-export async function sourcesVisible(issue, selection, library, client) {
+export async function sourcesVisible(issue, selection, library, client, pageReads = new Map()) {
   const allowed = new Set((issue.fields.attachment || []).map((f) => String(f.id)));
   const selected = selectionIds(selection);
   const byPage = Map.groupBy(
@@ -120,7 +120,8 @@ export async function sourcesVisible(issue, selection, library, client) {
   for (const [pageId, files] of byPage) {
     let current;
     try {
-      current = await pageHardware(client, pageId);
+      if(!pageReads.has(pageId))pageReads.set(pageId,pageHardware(client,pageId));
+      current = await pageReads.get(pageId);
     } catch (e) {
       if ([401, 403, 404].includes(e.status)) return false;
       throw e;

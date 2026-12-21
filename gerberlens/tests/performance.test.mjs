@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { calls, configure, panel, reset, seedLibrary, storageReads } from './forge-fixture.mjs';
+
+test('viewer cache rechecks permissions, avoids geometry reads and keeps work and file history independent',async()=>{
+  reset(); await seedLibrary();
+  const imported=await panel('importFromConfluence',{pageId:'71',revAAttachmentId:'att11',revBAttachmentId:'att12'});
+  assert.ok(imported.data,imported.error);
+  assert.ok((await panel('task',{componentRef:'U1',summary:'Fixture performance task',description:'Verify the linked status'})).data);
+  const cold=(await panel('panel',{viewerOnly:true})).data;
+  assert.ok(cold.sourcePack&&cold.geometryKey);
+  assert.equal(cold.comparisons,undefined);
+  assert.equal(cold.pins,undefined);
+  calls.length=0; storageReads.length=0;
+  const warm=(await panel('panel',{viewerOnly:true,geometryKey:cold.geometryKey})).data;
+  assert.equal(warm.geometryUnchanged,true);
+  assert.equal(warm.sourcePack,undefined);
+  assert.ok(!storageReads.some(row=>row.key.startsWith('artwork:')));
+  assert.ok(calls.some(([,url])=>url.includes('/attachments')));
+  const history=(await panel('file-details')).data;
+  assert.equal(history.comparisons[0].comparisonId,cold.activeComparisonId);
+  calls.length=0;
+  const compact=(await panel('hub',{compact:true},true)).data;
+  assert.equal(compact.boards[0].reviewTasks,undefined);
+  assert.ok(!calls.some(([,url])=>url.includes('fields=status')));
+  configure({canReadLibrary:false});
+  const revoked=(await panel('panel',{viewerOnly:true,geometryKey:cold.geometryKey})).data;
+  assert.equal(revoked.stale,true);
+  assert.equal(revoked.geometryUnchanged,undefined);
+  assert.equal(revoked.sourcePack,undefined);
+  assert.ok((await panel('file-details')).error);
+});

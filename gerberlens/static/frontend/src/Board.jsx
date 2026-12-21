@@ -338,7 +338,9 @@ export default function Board(props) {
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [props, t, size, points, measurementCursor]);
+  }, [props.board, props.old, props.sideBySide, props.cameraBounds, props.bottom,
+    props.selected, props.diff, props.focusChanges, props.toggles, props.layerOverrides,
+    props.net, props.pins, props.baselinePins, t, size, points, measurementCursor]);
   useEffect(() => {
     const el = canvas.current;
     const wheel = e => {

@@ -12,6 +12,8 @@ GerberLens is a PCB viewer for inspecting KiCad and fabrication files, comparing
 
 Native KiCad PCB, Gerber RS-274X and X2 artwork, Excellon `.drl` and fabrication ZIPs use the existing parser stack. Gerber exposes geometry without component or net inference. Excellon integer coordinates without a declared digit format and zero suppression remain viewable, with measurement disabled while that layer is visible. Plating names come from source metadata or explicit filename conventions. Gerber geometry and drills must share a source coordinate origin to align.
 
+Direct upload accepts up to 3.5 MB per file. For larger files, attach them in Jira and choose **Jira attachments** in Files. The parser accepts up to 12 MiB per file and ZIPs with up to 32 supported fabrication layers and 12 MiB of extracted artwork. Native KiCad supports component-level comparison. Fabrication files support layer inspection and geometry measurements where coordinate units are known.
+
 The workspace has five tabs:
 
 - **Viewer** — inspect geometry and select components without moving the camera. Use Locate to center a selected part.
@@ -20,20 +22,28 @@ The workspace has five tabs:
 - **Activity** — discussion and explicit Jira associations, with comments independently resolved or reopened.
 - **Files** — choose Upload, Jira attachments or Confluence attachments; inspect validation results, open files, add revisions or select an earlier comparison.
 
-Layer controls and component details are collapsible. The board remains visible beside the active panel, including at narrower host widths. Rovo and MCP retain their existing keys and retrieve factual board records and activity.
+Layer controls and component details are collapsible. At narrow widths the workspace stacks vertically. Jira controls the native Rovo sidebar, which can overlay part of the workspace. **Ask about this board** opens GerberLens with the registered board and revision context when Rovo is available.
 
 ## Local verification
 
-Run from the app directory with the existing dependencies:
+Run from the app directory after installing Node.js 24, the Forge CLI and the browser test dependencies. The browser suite uses Microsoft Edge.
 
 ```powershell
+npm ci
 npm test
 npm run build
+node tests/benchmark-viewer.mjs
 uv run --no-project --with playwright python tests/browser_smoke.py
 forge lint
 ```
 
-After authorization, deploy to development with `forge deploy -e development --non-interactive`. The project tab, issue panel and agent are titled GerberLens. The app ID and existing module keys are preserved. The prior Jira user-read scope upgrade is required before deployment.
+Deploy to development with `forge deploy -e development --non-interactive`. Install it on a development Jira site with `forge install -e development --site <site> --product jira --non-interactive`. Use `--upgrade` on the existing installation when permissions change. Connect Confluence on the same site to import versioned Confluence attachments.
+
+### External MCP
+
+The four read tools expose board and component details, exact revision differences, board activity and recorded evidence. Three write tools cover comments, linked Jira tasks and evidence submissions with explicit confirmation. See [connection and tool details](skill.md).
+
+The board list reads metadata. Opening a board rechecks source access before it can reuse parsed geometry from the current Jira app frame. The **Files** tab loads history separately. Activity and component inspection load comments and linked work on demand, and **Refresh** reads the current Jira statuses independently of the geometry.
 
 ### Revisions and review history
 

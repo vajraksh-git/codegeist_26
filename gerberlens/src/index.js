@@ -226,62 +226,81 @@ async function recoverTask(client, issue, key) {
     token = result.nextPageToken;
   } while (token);
 }
-async function pinList(issue,identity,legacy=false) {
-  const list = (await pinsFor(issue.id)).filter(p=>legacy ? !p.comparison : sameComparison(p.comparison,identity));
-  return Promise.all(
-    list.map(async (p) => {
-      const task = await kvs.get(taskKey(issue.id, 'pin-' + p.number));
-      return { ...p, task: task?.key || null, ...(legacy?{association:"Earlier or unspecified comparison"}:{}) };
-    }),
-  );
+async function pinList(issue,identity,legacy=false,existing) {
+  const list = (existing ?? await pinsFor(issue.id)).filter(p=>legacy ? !p.comparison : sameComparison(p.comparison,identity));
+  return mapBounded(list,async p=>{
+    const task = await kvs.get(taskKey(issue.id, 'pin-' + p.number));
+    return { ...p, task: task?.key || null, ...(legacy?{association:'Earlier or unspecified comparison'}:{}) };
+  });
 }
-async function panel(issue, client) {
+// Bounded batches preserve input order and avoid overwhelming Jira on large boards.
+async function mapBounded(items, asyncMap, batchSize = 4) {
+  const results=[];
+  for(let index=0;index<items.length;index+=batchSize)
+    results.push(...await Promise.all(items.slice(index,index+batchSize).map(asyncMap)));
+  return results;
+}
+
+async function fileDetails(issue, client, metadata) {
+  const identity=comparisonOf(metadata);
+  const [history,revisions]=await Promise.all([
+    records('comparison:'+issue.id+':'), identity?revisionsFor(issue,identity.boardId):[],
+  ]);
+  const visibilityCache=new Map();
+  const comparisons=await historyFor(issue,client,metadata,history,visibilityCache);
+  const historicalSources=identity ? history.filter(row=>row.boardId===identity.boardId).flatMap(row=>row.library||[]) : [];
+  const availableRevisions=await mapBounded(revisions,async row=>{
+    const library=row.library || [...(metadata?.library||[]),...historicalSources].filter(f=>[row.source].flat().includes(f.id));
+    const available=await sourcesVisible(issue,{a:row.source},library,client,visibilityCache);
+    return {id:row.id,available,legacy:!row.registrationVersion,...(available?{name:row.name}:{})};
+  });
+  return {comparisons,revisions:availableRevisions};
+}
+
+// A cache match is an optimization only. The requesting user and current sources
+// are rechecked on every open before the browser may reuse its parsed geometry.
+function geometryKey(row) {
+  if (!comparisonOf(row)) return null;
+  return hash(JSON.stringify(['viewer-v1', row.boardId, row.ids.a||null, row.ids.b||null, row.ids.art||null,
+    row.selection?.a||null,row.selection?.b||null,row.selection?.art||null]));
+}
+async function panel(issue, client, input = {}) {
+  const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  const basic={issueKey:issue.key,projectKey:issue.fields.project.key,files:filesFor(issue)};
+  const knownKey=geometryKey(meta);
+  if(input.viewerOnly && knownKey && input.geometryKey===knownKey && await sourcesVisible(issue,meta.selection,meta.library,client)) {
+    const identity=comparisonOf(meta);
+    return {...basic,boardId:meta.boardId,ids:meta.ids,selection:meta.selection,library:meta.library,fabrication:meta.fabrication,
+      geometryKey:knownKey,geometryUnchanged:true,activeComparisonId:comparisonId(identity)};
+  }
   let stored = await review(issue, true, client);
   if (stored?.indexedOnly) {
-    const { sources } = await importAttachments(
-      client,
-      [...filesFor(issue), ...(stored.library || [])],
-      stored.selection,
-      {
-        includeModels: false,
-      },
-    );
-    if(stored.ids && !sameSources(sourceIds(sources),stored.ids)) throw Error("Stored source bytes changed; reopen the original revision.");
-    stored = {
-      ...stored, indexedOnly:false,
-      library: stored.library,
-      sourcePack: gzipSync(JSON.stringify(sources)).toString('base64'),
-    };
+    const { sources } = await importAttachments(client,[...basic.files,...(stored.library || [])],stored.selection,{includeModels:false});
+    if(stored.ids && !sameSources(sourceIds(sources),stored.ids)) throw Error('Stored source bytes changed; reopen the original revision.');
+    stored={...stored,indexedOnly:false,sourcePack:gzipSync(JSON.stringify(sources)).toString('base64')};
   }
-  const metadata=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
   const identity=comparisonOf(stored);
-  const comparisons=await historyFor(issue,client,metadata);
-  const revisions=identity ? await revisionsFor(issue,identity.boardId) : [];
-  const historicalSources=identity ? (await records('comparison:'+issue.id+':')).filter(row=>row.boardId===identity.boardId).flatMap(row=>row.library||[]) : [];
-  // Do not expose historical revision filenames when their source permission is gone.
-  const availableRevisions=await Promise.all(revisions.map(async row=>{
-    const library=row.library || [...(stored?.library||[]),...historicalSources].filter(f=>[row.source].flat().includes(f.id));
-    const available=await sourcesVisible(issue,{a:row.source},library,client);
-    return {id:row.id,available,legacy:!row.registrationVersion,...(available?{name:row.name}:{})};
-  }));
-  return {issueKey:issue.key,projectKey:issue.fields.project.key,files:filesFor(issue),...(stored||{}),
-    comparisons,revisions:availableRevisions,
-    pins:identity ? await pinList(issue,identity) : [],
-    legacyPins:stored?.sourcePack ? await pinList(issue,null,true) : []};
+  const result={...basic,...(stored||{}),geometryKey:geometryKey(stored),activeComparisonId:identity&&comparisonId(identity)};
+  if(input.viewerOnly) return result;
+  return {...result,...await fileDetails(issue,client,meta),pins:identity?await pinList(issue,identity):[],
+    legacyPins:stored?.sourcePack?await pinList(issue,null,true):[]};
 }
 async function hub(client, project, compact = false) {
   if(compact) {
-    const boards=[];
-    for(const row of await records('project:'+project.id+':')){
-      if(row.cleared || !row.issueKey) continue;
-      let issue;
-      try {issue=await issueInfo(client,row.issueKey);} catch(error){if([403,404].includes(error.status))continue;throw error;}
-      if(String(issue.fields.project.id)!==String(project.id) || !(await sourcesVisible(issue,row.selection,row.library,client)))continue;
-      const identity=comparisonOf(row);
-      boards.push({issueKey:issue.key,summary:issue.fields.summary || issue.key,name:row.name,boardId:row.boardId,
-        filenames:row.filenames,flags:row.flags,reviewTasks:await reviewTasks(issue,client,identity)});
-    }
-    return {projectKey:project.key,boards};
+    const rows=(await records('project:'+project.id+':')).filter(row=>!row.cleared&&row.issueKey);
+    const visibilityCache=new Map();
+    let unavailableCount=0;
+    const boards=await mapBounded(rows,async row=>{
+      try {
+        const issue=await issueInfo(client,row.issueKey);
+        if(String(issue.fields.project.id)!==String(project.id) || !(await sourcesVisible(issue,row.selection,row.library,client,visibilityCache)))return null;
+        return {issueKey:issue.key,summary:issue.fields.summary || issue.key,name:row.name,boardId:row.boardId,filenames:row.filenames,flags:row.flags};
+      } catch(error) {
+        if (![401,403,404].includes(error.status)) unavailableCount++;
+        return null;
+      }
+    });
+    return {projectKey:project.key,boards:boards.filter(Boolean),unavailableCount};
   }
   const [meta, issues] = await Promise.all([
     records('project:' + project.id + ':'),
@@ -336,6 +355,7 @@ define('issue-card',async(issue,client,input,context)=>{
 });
 function define(name, handle) {
   resolver.define(name, async ({ context, payload }) => {
+    const started=performance.now();
     try {
       const client = uiClient(),
         project = context.extension.project;
@@ -363,7 +383,10 @@ function define(name, handle) {
         throw Error('Choose a board review in this project.');
       return { data: await handle(issue, client, payload || {}, context) };
     } catch (error) {
-      return { error: error.message };
+      return { error: error.message, code:error.code, status:error.status };
+    } finally {
+      if (['hub','panel','file-details','live'].includes(name))
+        console.info(JSON.stringify({event:'gerberlens-resolver',resolver:name,durationMs:Math.round(performance.now()-started)}));
     }
   });
 }
@@ -438,29 +461,29 @@ async function reviewTasks(issue,client,identity) {
   if (!identity?.boardId) return [];
   const suffix=issue.id+':'+comparisonId(identity)+':';
   const rows = [...await records('review-group:'+suffix),...await records('review-work:'+suffix)];
-  const result = [];
-  for (const row of rows) {
+  const reads=new Map();
+  return mapBounded(rows,async row=>{
     try {
-      const work = await json(client,route`/rest/api/3/issue/${row.key}?fields=status,assignee,summary`);
+      if(!reads.has(row.key))reads.set(row.key,json(client,route`/rest/api/3/issue/${row.key}?fields=status,assignee,summary`));
+      const work = await reads.get(row.key);
       const {department,...record}=row;
       if(record.changes)record.changes=record.changes.map(({type,...change})=>({...change,type:change.field.startsWith('Pin ')?'CONNECTION':change.field.startsWith('Position')?'POSITION':change.field==='Component'?'COMPONENT':change.field==='Edge.Cuts geometry'?'OUTLINE':change.field.toUpperCase()}));
-      result.push({...record,comparison:identity,summary:work.fields.summary,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done',statusCategory:work.fields.status?.statusCategory?.key});
+      return {...record,comparison:identity,summary:work.fields.summary,assignee:work.fields.assignee?.displayName,status:work.fields.status?.name || 'Unknown',done:work.fields.status?.statusCategory?.key === 'done',statusCategory:work.fields.status?.statusCategory?.key};
     } catch(e) {
       if (![403,404].includes(e.status)) throw e;
-      result.push({refs:row.refs,status:'Unavailable',done:false});
+      return {refs:row.refs,status:'Unavailable',done:false};
     }
-  }
-  return result;
+  });
 }
 // Jira relations are discovery context. Only the exact ordered association supplies PCB health.
 async function scopedWork(issue,client,identity,related) {
-  const tasks=await reviewTasks(issue,client,identity);
+  const [tasks,relatedRows]=await Promise.all([reviewTasks(issue,client,identity),related]);
   const known=new Set(tasks.map(task=>task.key).filter(Boolean));
-  const general=related.filter(row=>!known.has(row.key)).map(row=>({key:row.key,summary:row.fields.summary,
+  const general=relatedRows.filter(row=>!known.has(row.key)).map(row=>({key:row.key,summary:row.fields.summary,
     status:row.fields.status?.name,url:jiraPath(row.key),relationship:row.fields.parent?.key===issue.key?'Child task':'Related Jira work',association:'Earlier or unspecified comparison'}));
   const byRef=Object.create(null), linked=[];
   for(const task of tasks.filter(t=>t.key)) {
-    const row=related.find(r=>r.key===task.key);
+    const row=relatedRows.find(r=>r.key===task.key);
     linked.push({key:task.key,summary:task.summary || row?.fields.summary,status:task.status,url:jiraPath(task.key),refs:(task.refs||[]).slice(0,40),comparison:identity});
     for(const ref of task.refs||[]) {
       const entry=byRef[ref] ||= {keys:[]};
@@ -503,10 +526,15 @@ define('hub');
 define('stage-chunk', stageChunk);
 define('finish-upload', finishUpload);
 define('panel', panel);
+define('file-details', async (issue,client,input) => {
+  const meta=await visibleMetadata(issue,client);
+  if(input.expectedComparison && !sameComparison(input.expectedComparison,comparisonOf(meta)))return {changed:true};
+  return fileDetails(issue,client,meta);
+});
 async function visibleMetadata(issue,client) {
   const row = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
   if (!row || row.cleared || !(await sourcesVisible(issue,row.selection,row.library,client)))
-    throw Error('Import the current attachments before reading review status.');
+    throw problem('SOURCE_UNAVAILABLE','Import the current attachments before reading review status.');
   return row;
 }
 define('pins', async (issue,client) => {
@@ -518,9 +546,12 @@ define('live', async (issue,client,input) => {
   const identity=comparisonOf(row);
   if(input.expectedComparison && !sameComparison(input.expectedComparison,identity))
     return {changed:true};
-  const related=await relatedIssues(client,client,issue);
-  const [scoped,pins]=await Promise.all([scopedWork(issue,client,identity,related),pinList(issue,identity)]);
-  return {comparison:identity,health:scoped.health,pins,reviewTasks:scoped.tasks,generalJiraWork:scoped.general,
+  const related=relatedIssues(client,client,issue);
+  const discussions=pinsFor(issue.id).then(async records=>({
+    pins:await pinList(issue,identity,false,records), legacyPins:await pinList(issue,null,true,records),
+  }));
+  const [scoped,comments]=await Promise.all([scopedWork(issue,client,identity,related),discussions]);
+  return {comparison:identity,health:scoped.health,...comments,reviewTasks:scoped.tasks,generalJiraWork:scoped.general,
     parent:{key:issue.key,summary:issue.fields.summary,status:issue.fields.status?.name},files:filesFor(issue)};
 });
 define('listConfluenceHardwareSources', listSources);
@@ -847,7 +878,7 @@ async function executeAction(name, input, context) {
       };
     }
     if (name === 'health') {
-      const related=await relatedIssues(client,guard,issue);
+      const related=relatedIssues(client,guard,issue);
       const scoped=await scopedWork(issue,guard,comparison,related);
       const scopedLinked = scoped.health.linked.filter(item => !requestedRef || item.refs.includes(requestedRef));
       const visibleLinked = samplePage(scopedLinked,offset,20);
@@ -920,8 +951,9 @@ async function executeAction(name, input, context) {
 }
 async function action(name,input,context) {
   const invocationId=randomUUID();
+  const started=performance.now();
   const result=await executeAction(name,input,context);
-  console.info(JSON.stringify({event:'gerberlens-action',action:name,invocationId,outcome:result.error?'error':'success'}));
+  console.info(JSON.stringify({event:'gerberlens-action',action:name,invocationId,outcome:result.error?'error':'success',durationMs:Math.round(performance.now()-started)}));
   return {...result,invocationId};
 }
 export const summary = (input, context) => action('summary', input, context);

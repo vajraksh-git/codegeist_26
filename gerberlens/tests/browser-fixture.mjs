@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
-import { panel, api, issue, files, ctx, seedLibrary } from './forge-fixture.mjs';
+import { panel, api, issue, files, ctx, seedLibrary, tasks } from './forge-fixture.mjs';
 
 // Only the browser test imports this host. It serves the built assets and calls the
 // real resolvers with the same local Jira/KVS doubles as the Node workflow tests.
@@ -22,6 +22,14 @@ createServer(async (req, res) => {
       for await (const chunk of req) body += chunk;
       if (Buffer.byteLength(body) > 500000) throw Error('Forge request payload exceeded');
       const { functionKey, payload, hub } = JSON.parse(body);
+      if(functionKey==='test-external-status') {
+        const task=tasks.find(item=>item.key===payload.issueKey);
+        if(!task)throw Error('Fixture task is missing');
+        task.fields.status={name:'In Progress',statusCategory:{key:'indeterminate'}};
+        res.setHeader('Content-Type','application/json');
+        res.end(JSON.stringify({data:true}));
+        return;
+      }
       const result =
         functionKey === 'test-agent-pin'
           ? await api.pin(payload, ctx)

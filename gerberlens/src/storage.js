@@ -43,13 +43,13 @@ export async function rememberComparison(transaction,issue,row) {
   const {encoded,sourcePack,...metadata}=row;
   transaction.set(key,{...metadata,comparison:identity,comparisonId:comparisonId(identity),savedAt:new Date().toISOString()});
 }
-export async function historyFor(issue,client,active) {
-  const rows=await records('comparison:'+issue.id+':');
+export async function historyFor(issue,client,active,history,pageReads=new Map()) {
+  const rows=history ? [...history] : await records('comparison:'+issue.id+':');
   const identity=comparisonOf(active);
   if(identity && !rows.some(row=>sameComparison(row.comparison,identity)))
     rows.push({...active,comparison:identity,comparisonId:comparisonId(identity)});
   const comparisons=await Promise.all(rows.map(async row=>{
-    const available=await sourcesVisible(issue,row.selection,row.library,client);
+    const available=await sourcesVisible(issue,row.selection,row.library,client,pageReads);
     return {comparisonId:row.comparisonId,available,
       ...(available?{comparison:row.comparison,name:row.name,filenames:row.filenames}:{}),savedAt:row.savedAt};
   }));
