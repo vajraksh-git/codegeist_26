@@ -252,7 +252,7 @@ function paintView(ctx, props, pan, viewport, drawOverlay) {
     drawOverlay?.(camera);
     ctx.fillStyle = '#e2e8f0'; ctx.font = '12px sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText(index === 0 ? 'Baseline' : 'Candidate', 10, 10);
+    ctx.fillText(index === 0 ? 'Before' : 'After', 10, 10);
     ctx.restore();
   }
   ctx.fillStyle = '#64748b'; ctx.fillRect(pane.width, 0, 1, pane.height);
@@ -439,8 +439,8 @@ export default function Board(props) {
         if (measuring) cancel(); else { setPoints([]); setMeasuring(true); }
       }}>Measure</button>
       <button onClick={() => { fit(); cancel(); props.onBottom(false); }}>Reset view</button>
-      <button onClick={toggleFullscreen}>{fullscreen || maximized ? 'Exit full view' : 'Full view'}</button>
-      <button disabled={!size} onClick={exportPng}>PNG</button>
+      <button onClick={toggleFullscreen}>{fullscreen || maximized ? 'Exit fullscreen' : 'Fullscreen'}</button>
+      <button disabled={!size} onClick={exportPng}>Save image</button>
     </div>
     <div className="stage">
       <canvas ref={canvas} data-camera={JSON.stringify(t)} aria-label="Interactive PCB artwork. Use Components for keyboard inspection."
