@@ -1,5 +1,7 @@
 import { gzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
+import { jiraPath, jiraIssuePattern, confluencePagePath, websiteLink } from './navigation.mjs';
+import { installationSites } from './site.js';
 import { listSources, specContracts, pageHardware, selectionIds, sourcesVisible } from './confluence.js';
 import { stageChunk, finishUpload } from './uploads.js';
 import Resolver from '@forge/resolver';
@@ -40,8 +42,8 @@ const sameSources = (a, b) => ['a', 'b', 'art'].every(slot => (a?.[slot] ?? null
 const samplePage = (rows, offset = 0, size = 40) => rows.slice(offset, offset + size);
 const paging = (count, offset, size = 40) => ({ total: count, nextOffset: offset + size < count ? offset + size : null });
 const statusSource = 'Jira REST status field';
-const jiraPath = key => '/browse/' + encodeURIComponent(key);
 const refs = (boards) => [...(boards.b?.components || []), ...(boards.a?.components || [])];
+const importHelp = 'On the Jira issue, open the GerberLens panel and choose Import PCB. Select Jira or Confluence attachments, then confirm the board or revision pair.';
 function text(value, label, max) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
     throw Error('Enter ' + label + ' (1–' + max + ' characters).');
@@ -53,30 +55,30 @@ function problem(code, message) {
 async function current(issue, client, allowDiscovery = false, guard = client) {
   const stored = await review(issue, false, guard);
   if (stored?.cleared)
-    throw problem('IMPORT_REQUIRED', 'The review was cleared. Import hardware to start a new review.');
+    throw problem('IMPORT_REQUIRED', 'This issue has no active registered board. ' + importHelp);
   if (stored?.stale)
-    throw problem('SOURCE_UNAVAILABLE', 'Import the current attachments in the GerberLens issue panel.');
+    throw problem('SOURCE_UNAVAILABLE', 'The registered board source is unavailable. Check your Jira or Confluence access, or select accessible sources in GerberLens.');
   if (stored?.boards) return stored;
   const files = filesFor(issue);
   if (stored?.indexedOnly)
     {
-      const imported=await importAttachments(client,[...files,...(stored.library||[])],stored.selection);
+      const imported=await importAttachments(guard,[...files,...(stored.library||[])],stored.selection);
       if(stored.ids && !sameSources(sourceIds(imported.sources),stored.ids)) throw problem("SOURCE_CHANGED","Stored source bytes changed; reopen the original revision.");
       return {...imported,library:stored.library,ids:stored.ids,boardId:stored.boardId};
     }
   if (!files.length)
     throw problem(
       'NO_HARDWARE',
-      'This issue has no supported hardware attachments. Upload a board in GerberLens.',
+      'This issue has no active registered board. ' + importHelp,
     );
   if (allowDiscovery) {
     const pcb = files.filter((f) => /\.kicad_pcb$/i.test(f.name));
-    if (pcb.length === 1) return importAttachments(client, files, { a: pcb[0].id });
-    if (!pcb.length) return importAttachments(client, files, { art: files.map((f) => f.id) });
+    if (pcb.length === 1) return importAttachments(guard, files, { a: pcb[0].id });
+    if (!pcb.length) return importAttachments(guard, files, { art: files.map((f) => f.id) });
   }
   throw problem(
     'IMPORT_REQUIRED',
-    'Import the available hardware attachments in the GerberLens issue panel first.',
+    'This issue has no active registered board. ' + importHelp,
   );
 }
 function assertExpected(input,identity,ids) {
@@ -104,24 +106,42 @@ function component(boards, ref, revision) {
   if (!result) throw Error('Unknown component on the imported board: ' + ref);
   return result;
 }
+
+// Identify links emitted by earlier releases without editing any Jira description.
+function legacyJiraLinks(description) {
+  const keys=new Set(), nodes=[description];
+  while(nodes.length) {
+    const node=nodes.pop();
+    for(const mark of node?.marks || []) {
+      if(mark.type!=='link')continue;
+      const match=String(mark.attrs?.href || '').match(/^https:\/\/api\.atlassian\.com\/browse\/([A-Z][A-Z0-9_]*-[1-9]\d*)(?=$|[?#/])/i);
+      if(match)keys.add(match[1]);
+    }
+    if(Array.isArray(node?.content))for(const child of node.content)nodes.push(child);
+  }
+  return [...keys].slice(0,12);
+}
+
 // Retrieve a bounded set of caller-visible evidence only when the agent requests rationale.
-async function discussionContext(issue, guard, health, library, componentRef, context) {
+async function discussionContext(issue, guard, health, library, componentRef, context, sites) {
   const work=health.linked.filter(item=>!componentRef||item.refs.includes(componentRef));
   const keys = [...new Set([issue.key, ...work.map(item => item.key)])];
   let linkedPages = [], linkedPagesUnavailable = false;
-  try { linkedPages = (await listSources(issue, guard, {}, context)).pages; }
+  try { linkedPages = (await listSources(issue, guard, {}, context, sites)).pages; }
   catch { linkedPagesUnavailable = true; }
   const pageIds = [...new Set([...library.map(file => file.pageId), ...linkedPages.map(page => page.id)].filter(Boolean).map(String))];
   const jira = await Promise.all(keys.slice(0, 4).map(async key => {
     try {
       const [item, comments] = await Promise.all([
         json(guard, route`/rest/api/3/issue/${key}?fields=description`),
-        json(guard, route`/rest/api/3/issue/${key}/comment?maxResults=10&orderBy=-created`),
+        json(guard, route`/rest/api/3/issue/${key}/comment?maxResults=10&orderBy=-created`).catch(()=>null),
       ]);
-      return {key, url:jiraPath(key), description:adfText(item.fields.description).slice(0,4000),
-        comments:(comments.comments || []).map(comment=>({id:comment.id,created:comment.created,text:adfText(comment.body).slice(0,1500)})),
-        totalComments:comments.total, limited:true};
-    } catch (error) { return {key, url:jiraPath(key), unavailable:true, statusCode:error.status || null}; }
+      const brokenLinkTargets=legacyJiraLinks(item.fields.description);
+      return {key, url:websiteLink(sites.jira,jiraPath(key)), description:adfText(item.fields.description).slice(0,4000),
+        ...(brokenLinkTargets.length ? {brokenLinkTargets} : {}),
+        comments:(comments?.comments || []).map(comment=>({id:comment.id,created:comment.created,text:adfText(comment.body).slice(0,1500)})),
+        totalComments:comments?.total,commentsUnavailable:!comments,limited:true};
+    } catch (error) { return {key, unavailable:true, statusCode:error.status || null}; }
   }));
   const confluence = await Promise.all(pageIds.slice(0,2).map(async pageId => {
     try {
@@ -130,7 +150,7 @@ async function discussionContext(issue, guard, health, library, componentRef, co
       const page=await response.json();
       const value=page.body?.atlas_doc_format?.value;
       const body=value ? adfText(JSON.parse(value)) : '';
-      return {pageId,title:page.title,version:page.version?.number,url:'/wiki/pages/viewpage.action?pageId='+pageId,
+      return {pageId,title:page.title,version:page.version?.number,url:websiteLink(sites.confluence,confluencePagePath(pageId)),
         text:body.slice(0,6000),truncated:body.length>6000,bodyAvailable:!!value};
     } catch (error) { return {pageId,unavailable:true,statusCode:error.status || null}; }
   }));
@@ -165,7 +185,7 @@ async function newPin(issue, guard, input, boards, origin = 'jira', actorId) {
     type,author:author|| (origin==='rovo'?'Rovo':'Jira reviewer'),authorId:actorId||null,...(requestId?{requestId}:{}),
   });
 }
-async function newTask(issue, client, guard, input, boards) {
+async function newTask(issue, client, guard, input, boards, sites) {
   await requirePermission(guard, issue.key, ['CREATE_ISSUES']);
   const identity = await comparisonIdentity(issue,input);
   const pin = input.number ? await kvs.get(pinKey(issue.id, Number(input.number))) : null;
@@ -180,7 +200,7 @@ async function newTask(issue, client, guard, input, boards) {
   const names=[boards.a?.name,boards.b?.name].filter(Boolean);if(!names.length&&boards.art)names.push(boards.art.name);
   const commentRevision=pin?(pin.revisionId===identity.a?boards.a?.name:pin.revisionId===identity.b?boards.b?.name:boards.art?.name):null;
   const contextText='PCB: '+names.join(' → ')+' · '+c.ref+(commentRevision?' · Discussion on '+commentRevision:'')+' · Jira review '+issue.key;
-  let contextUrl;try{const url=new URL(issue.self);if(url.protocol==='https:')contextUrl=url.origin+'/browse/'+issue.key;}catch{}
+  const contextUrl=websiteLink(sites.jira,jiraPath(issue.key));
   const association={comparison:identity,componentRef:c.ref,commentNumber:pin?.number||null};
   const id = JSON.stringify([identity,pin ? 'pin-' + pin.number : [c.ref,summary,description]]);
   const key = taskKey(issue.id, id);
@@ -201,9 +221,9 @@ async function newTask(issue, client, guard, input, boards) {
     const tx=kvs.transact();
     if(pin)tx.set(taskKey(issue.id,'pin-'+pin.number),result);
     await tx.set('review-work:'+issue.id+':'+hash(JSON.stringify(identity))+':'+hash(JSON.stringify([result.key,c.ref])),{...result,comparison:identity,refs:[c.ref],changes:differences(boards).filter(d=>d.ref===c.ref)}).execute();
-  }catch{return {...result,associationPending:true};}
+  }catch{return {...result,url:websiteLink(sites.jira,jiraPath(result.key)),associationPending:true};}
 
-  return result;
+  return {...result,url:websiteLink(sites.jira,jiraPath(result.key))};
 }
 async function recoverTask(client, issue, key) {
   // Jira properties are committed in the create request. Recover the issue key after a lost response.
@@ -349,9 +369,9 @@ define('issue-card',async(issue,client,input,context)=>{
   const boards=await contextBoards(issue,client,context);
   if(boards.length!==1) return {choices:boards.map(b=>b.key),message:boards.length?'Choose the board for this issue.':'Import Jira attachments or choose a linked Confluence release.'};
   const source=boards[0], meta=await kvs.get('project:'+source.fields.project.id+':'+source.id);
-  const stored=meta;
-  return {boardKey:source.key,name:meta?.name || source.key,
-    message:stored.ids?'Registered revision '+(stored.ids.b || stored.ids.a || stored.ids.art).slice(0,12):'Existing hardware is ready to register.'};
+  const registered=!!comparisonOf(meta);
+  return {boardKey:source.key,name:meta?.name || source.key,registered,
+    message:registered?'Board ready to open.':'Choose PCB files in GerberLens to register a board.'};
 });
 function define(name, handle) {
   resolver.define(name, async ({ context, payload }) => {
@@ -555,6 +575,18 @@ define('live', async (issue,client,input) => {
     parent:{key:issue.key,summary:issue.fields.summary,status:issue.fields.status?.name},files:filesFor(issue)};
 });
 define('listConfluenceHardwareSources', listSources);
+define('confluence-source-link', async (issue,client,input,context) => {
+  const meta=await visibleMetadata(issue,client);
+  const pageId=String(input.pageId ?? '');
+  if(!meta.library?.some(file=>String(file.pageId)===pageId&&selectionIds(meta.selection).includes(file.id)))
+    throw Error('This page is not a source of the selected board.');
+  if(input.expectedComparison&&!sameComparison(input.expectedComparison,comparisonOf(meta)))
+    throw Error('The selected comparison changed. Reopen the board.');
+  const sites=await installationSites(client,context,true);
+  const url=websiteLink(sites.confluence,confluencePagePath(pageId));
+  if(!url)throw Error('The Confluence website address is unavailable.');
+  return {url};
+});
 // Preview selected Jira/Confluence bytes without changing the active board or review history.
 define('preview-selection', async(issue,client,input)=>{
   const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
@@ -733,8 +765,9 @@ define('assignees',async(issue,client,input)=>{const q=String(input.query||'').t
 define('pin', async (issue, client, input, context) =>
   {const stored=await current(issue,client);return newPin(issue,client,{...input,expectedComparison:input.expectedComparison||comparisonOf(stored)},stored.boards,'jira',context.accountId);},
 );
-define('task', async (issue, client, input) =>
-  editReview(issue,client,async()=>newTask(issue, client, client, input, (await current(issue, client)).boards)),
+define('task', async (issue, client, input, context) =>
+  editReview(issue,client,async()=>newTask(issue, client, client, input, (await current(issue, client)).boards,
+    await installationSites(client,context))),
 );
 define('resolve', async (issue, client, input) => {
   await requirePermission(client, issue.key, ['EDIT_ISSUES']);
@@ -752,33 +785,41 @@ export const handler = resolver.getDefinitions();
 
 // Shared entry point for the seven tool definitions on both the agent and the MCP module.
 async function executeAction(name, input, context) {
+  let resolvedIssueKey;
   try {
     const guard = permissionClient(context),
       client = actionClient();
-    const key = input.issueKey || input.context?.jira?.issueKey;
-    let visible = await issueInfo(guard, key);
-    if (!input.issueKey && !input.comparisonId && !input.expectedComparisonId && !input.expectedBoardId && !input.expectedBaseline && !input.expectedCandidate && !input.expectedArtwork && ['release','summary','health','diff'].includes(name) && !(await kvs.get('project:'+visible.fields.project.id+':'+visible.id)) && !filesFor(visible).length) {
+    const read = ['release','summary','health','diff'].includes(name);
+    const jira = read ? input.context?.jira : null;
+    const explicitKey = String(input.issueKey ?? '').trim();
+    const contextKey = jiraIssuePattern.test(jira?.issueKey || '') ? jira.issueKey : jira?.issueId;
+    const useContext = !explicitKey || (!!jira && !jiraIssuePattern.test(explicitKey));
+    const reference = (useContext ? contextKey : explicitKey) || '';
+    if (!reference) throw problem('CHOOSE_BOARD','Give the Jira issue key for the board, or open GerberLens on that issue.');
+    let visible = await issueInfo(guard,reference,{allowId:useContext && !!jira});
+    resolvedIssueKey=visible.key;
+    if (useContext && !input.comparisonId && !input.expectedComparisonId && !input.expectedBoardId && !input.expectedBaseline && !input.expectedCandidate && !input.expectedArtwork && read && !(await kvs.get('project:'+visible.fields.project.id+':'+visible.id)) && !filesFor(visible).length) {
       const choices = await contextBoards(visible,guard,context);
-      if(choices.length>1) return {code:'CHOOSE_BOARD',issueKey:key,choices:choices.map(b=>b.key),error:'Choose a board review issue to continue.'};
-      if(choices.length===1) visible=choices[0];
+      if(choices.length>1) return {code:'CHOOSE_BOARD',issueKey:visible.key,choices:choices.map(b=>b.key),error:'Choose a Jira issue with a registered board.'};
+      if(choices.length===1) { visible=choices[0]; resolvedIssueKey=visible.key; }
       else if(name==='release') {
-        const {pages}=await listSources(visible,guard,{},context);
+        const sites=await installationSites(guard,context,true);
+        const {pages}=await listSources(visible,guard,{},context,sites);
         const sources=[];
         for(const page of pages.slice(0,8)){
           const {files}=await pageHardware(guard,page.id);
-          sources.push({pageId:page.id,title:page.title,files:files.map(f=>f.name)});
+          sources.push({pageId:page.id,title:page.title,url:websiteLink(sites.confluence,confluencePagePath(page.id)),files:files.map(f=>f.name)});
         }
-        return {schemaVersion:2,issueKey:key,sources,
-          next:sources.length?'Open Import in this issue, choose Confluence, then confirm the revisions from a listed page.':'Attach hardware or link a release specification to this issue.'};
+        return {schemaVersion:2,issueKey:visible.key,issueUrl:websiteLink(sites.jira,jiraPath(visible.key)),sources,next:importHelp};
       }
     }
-    const issue = await issueInfo(client, visible.key);
-    issue.fields.attachment = visible.fields.attachment;
+    const issue = visible;
     if (input.projectKey && issue.fields.project.key.toUpperCase() !== String(input.projectKey).toUpperCase())
       throw Error('The board review belongs to a different project.');
     if (name === 'release') {
       const report=await releaseReport(visible,guard,input);
-      return {...report,comparisonId:comparisonId(report.comparison),changes:samplePage(report.changes),
+      const sites=await installationSites(guard,context);
+      return {...report,issueUrl:websiteLink(sites.jira,jiraPath(issue.key)),comparisonId:comparisonId(report.comparison),changes:samplePage(report.changes),
         findings:samplePage(report.findings,0,12),legacyRequirements:samplePage(report.legacyRequirements,0,12),
         legacyEvidence:[],legacySubmissions:[],submissions:samplePage(report.submissions,0,12)};
     }
@@ -804,18 +845,20 @@ async function executeAction(name, input, context) {
     const { boards, library = [], ids, boardId } = input.comparisonId ? await historicalReview(visible,guard,input.comparisonId) : await current(
       issue,
       client,
-      ['summary', 'diff', 'health'].includes(name),
+      !jira && ['summary', 'diff', 'health'].includes(name),
       guard,
     );
-    const releaseFiles = library.slice(0,12).map(({ pageTitle, pageUrl, name, version }) => ({
+    const sites=await installationSites(guard,context,library.length>0 || input.includeContext===true);
+    const issueUrl=websiteLink(sites.jira,jiraPath(issue.key));
+    const releaseFiles = library.slice(0,12).map(({ pageTitle, pageId, name, version }) => ({
       pageTitle,
-      pageUrl,
+      pageUrl:websiteLink(sites.confluence,confluencePagePath(pageId)),
       name,
       version,
     }));
     const comparison=comparisonOf({boardId,ids});
     assertExpected(input,comparison,ids);
-    const provenance = {schemaVersion:3,comparison,comparisonId:comparison?comparisonId(comparison):null,revisionFiles:{baseline:boards.a?.name || null,candidate:boards.b?.name || null,fabrication:boards.art?.name || null}};
+    const provenance = {schemaVersion:3,issueUrl,registered:!!comparison,comparison,comparisonId:comparison?comparisonId(comparison):null,revisionFiles:{baseline:boards.a?.name || null,candidate:boards.b?.name || null,fabrication:boards.art?.name || null}};
     const requestedRef = ref || null;
     if (requestedRef && requestedRef !== 'BOARD' && ['summary','diff','health'].includes(name)) {
       const keys = [...new Set(refs(boards).map(component => component.ref.toUpperCase()))];
@@ -881,7 +924,7 @@ async function executeAction(name, input, context) {
       const related=relatedIssues(client,guard,issue);
       const scoped=await scopedWork(issue,guard,comparison,related);
       const scopedLinked = scoped.health.linked.filter(item => !requestedRef || item.refs.includes(requestedRef));
-      const visibleLinked = samplePage(scopedLinked,offset,20);
+      const visibleLinked = samplePage(scopedLinked,offset,20).map(item=>({...item,url:websiteLink(sites.jira,jiraPath(item.key))}));
       const visibleKeys = new Set(visibleLinked.map(item => item.key));
       const health = {linked:visibleLinked,byRef:Object.fromEntries(Object.entries(scoped.health.byRef)
         .filter(([key]) => !requestedRef || key === requestedRef)
@@ -907,11 +950,11 @@ async function executeAction(name, input, context) {
         affected,
         reviewTasks:visibleLinked, linkedWorkPage:paging(scopedLinked.length,offset,20),
         comments:samplePage(comments,offset,20),commentPage:paging(comments.length,offset,20),
-        generalJiraWork:samplePage(scoped.general,offset,20).map(({status,...work})=>work),
+        generalJiraWork:samplePage(scoped.general,offset,20).map(({status,...work})=>({...work,url:websiteLink(sites.jira,jiraPath(work.key))})),
         jiraStatusSource:statusSource,statusReadAt:new Date().toISOString(),
-        parent:{key:issue.key,url:jiraPath(issue.key),status:visible.fields.status?.name || 'Unknown'},
+        parent:{key:issue.key,url:issueUrl,status:visible.fields.status?.name || 'Unknown'},
         matchNote:'Only explicit associations to the ordered comparison are PCB review work. General Jira work has an earlier or unspecified comparison. Jira status is not engineering approval.',
-        ...(input.includeContext === true ? {discussionContext:await discussionContext(issue,guard,{linked:scopedLinked},library,requestedRef,context)} : {}),
+        ...(input.includeContext === true ? {discussionContext:await discussionContext(issue,guard,{linked:scopedLinked},library,requestedRef,context,sites)} : {}),
       };
     }
     const identity = await comparisonIdentity(issue,{...input,expectedComparison:comparison || input.expectedComparison});
@@ -932,7 +975,7 @@ async function executeAction(name, input, context) {
     const result =
       name === 'pin'
         ? await newPin(issue, guard, {...scopedInput,revision:commentSlot}, boards, 'rovo',context.principal?.accountId||context.accountId)
-        : await editReview(issue,guard,async()=>newTask(issue, client, guard, scopedInput, (await current(issue,client,false,guard)).boards));
+        : await editReview(issue,guard,async()=>newTask(issue, client, guard, scopedInput, (await current(issue,client,false,guard)).boards, sites));
     return {
       ...result,
       ...provenance,
@@ -945,7 +988,7 @@ async function executeAction(name, input, context) {
     return {
       error: error.message,
       code: error.code || (error.status ? 'JIRA_' + error.status : 'REVIEW_ERROR'),
-      issueKey: input?.issueKey || null,
+      issueKey: resolvedIssueKey || input?.issueKey || null,
     };
   }
 }

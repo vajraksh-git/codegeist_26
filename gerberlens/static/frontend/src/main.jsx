@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { invoke, router, view, rovo, Modal } from '@forge/bridge';
+import { events, invoke, router, view, rovo, Modal } from '@forge/bridge';
+import { jiraPath } from '../../../src/navigation.mjs';
 import { availableLayers } from './viewer-layers.mjs';
 import { bomCsv, downloadBlob } from './viewer-export.mjs';
 import { displayLength } from './viewer-geometry.mjs';
@@ -12,6 +13,7 @@ const LayerPanel = lazy(() => import('./LayerPanel'));
 const ImportDrawer = lazy(() => import('./ImportDrawer'));
 const emptyList = Object.freeze([]);
 const emptyMap = Object.freeze({});
+const boardChangeEvent = 'gerberlens-board-files-changed';
 
 const viewerPreferences = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {} };
 async function call(name, input = {}) {
@@ -34,7 +36,7 @@ async function call(name, input = {}) {
 }
 function Ticket({ id, children }) {
   return (
-    <button className="ticket" onClick={() => router.open('/browse/' + encodeURIComponent(id))}>
+    <button className="ticket" onClick={() => router.open(jiraPath(id))}>
       {children || id} ↗
     </button>
   );
@@ -176,6 +178,8 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
       if(['upload','import','importFromConfluence','clear-review','select-comparison','select-revisions'].includes(name)){
         epoch.current++;refreshLock.current=false;setRefreshing(false);accept(result);setImporting(false);setWorkspaceTab(result.boards?'Viewer':'Files');setToast('Files updated.');
         if(name==='upload' && input.files.every(f=>!/\.kicad_pcb$/i.test(f.name)))setMode('art');
+        // The card re-reads authorized storage. The event is only an invalidation signal.
+        events.emit(boardChangeEvent,{issueKey}).catch(()=>{});
       } else {
         if(name==='pin'||name==='resolve')setLive(previous=>({...previous,pins:[...(previous?.pins||data?.pins||[]).filter(p=>p.number!==result.number),result].sort((a,b)=>a.number-b.number)}));
         if(result?.associationPending){setError('Jira issue '+result.key+' was created. Retry to save its PCB association without creating another issue.');return result;}
@@ -194,6 +198,10 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
   },[]);
   const activeComparisonId=data?.activeComparisonId||data?.comparisons?.find(c=>c.available&&c.comparison?.boardId===identity?.boardId&&
     c.comparison?.a===identity?.a&&c.comparison?.b===identity?.b&&c.comparison?.art===identity?.art)?.comparisonId;
+  async function openSource(pageId){
+    try { const source=await call('confluence-source-link',{issueKey,pageId,expectedComparison:identity});await router.open(source.url); }
+    catch(e){setError(e.message);}
+  }
   async function askRovo(){
     if(!activeComparisonId || !identity) return;
     const context = {
@@ -276,7 +284,7 @@ function Review({issueKey,startImport=false,boardName,geometryCache}) {
           {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2>{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div><div className="filters"><input aria-label="Search changes" placeholder="Search references, values or nets" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
           {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2>{components.length>0&&<button onClick={()=>downloadBlob(new Blob([bomCsv(inspectionBoard)],{type:"text/csv;charset=utf-8"}),inspectionBoard.name+"-bom.csv")}>Export BOM CSV</button>}</div><input className="component-search" aria-label="Search components" placeholder="Find reference, value, footprint or net" value={componentSearch} onChange={e=>setComponentSearch(e.target.value)}/>{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=><tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref,'',split&&inspectBaseline)}>{c.ref}</button></td><td>{c.value}</td><td>{c.footprint}</td></tr>)}</tbody></table>:<p className="muted">Fabrication artwork has no component records.</p>}{components.length>0&&!filteredComponents.length&&<p>No matching components.</p>}</>}
           {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><small>{openCount} open / {comments.length} comments</small></div>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">{refreshing&&!live?'Loading comments…':'No comments yet.'}</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Associated Jira work</h3><LinkedWork items={work}/><button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>{workMode&&<div className="actions"><button onClick={()=>openTask()}>Create issue</button><button onClick={()=>setWorkMode('link')}>Link existing</button></div>}{workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected||'BOARD'}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)}/></label><button disabled={!!busy}>Link issue</button></form>}{(general.length>0||legacyPins.length>0)&&<details><summary>General Jira work and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{legacyPins.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
-          {activeTab==='Files'&&<>{filesError?<p role="alert">{filesError} <button onClick={()=>setFileRetry(n=>n+1)}>Retry files</button></p>:!fileDetails&&!data.revisions&&<p role="status">Loading saved revisions…</p>}<ImportDrawer inline data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details></>}
+          {activeTab==='Files'&&<>{filesError?<p role="alert">{filesError} <button onClick={()=>setFileRetry(n=>n+1)}>Retry files</button></p>:!fileDetails&&!data.revisions&&<p role="status">Loading saved revisions…</p>}<ImportDrawer inline data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>openSource(f.pageId)}>{f.pageTitle} ↗</button>)}</details></>}
           {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
         </aside></div>
       </div>
@@ -320,10 +328,42 @@ function Hub() {
   </main>;
 }
 function IssueCard({issueKey}) {
-  const [info,setInfo] = useState(null), [error,setError]=useState('');
-  useEffect(()=>{let active=true;call('issue-card',{issueKey}).then(r=>{if(active)setInfo(r)}).catch(e=>{if(active)setError(e.message)});return ()=>{active=false};},[issueKey]);
-  const open=async(importing)=>{try{await new Modal({resource:'main',size:'xlarge',context:{workspace:true,importing,boardKey:info?.boardKey || issueKey},onClose:()=>call('issue-card',{issueKey}).then(setInfo).catch(e=>setError(e.message))}).open()}catch(e){setError(e.message)}};
-  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open PCB viewer' : 'Import PCB'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}</section>;
+  const [info,setInfo]=useState(null), [choice,setChoice]=useState(''), [error,setError]=useState('');
+  const generation=useRef(0);
+  const refresh=useCallback(async()=>{
+    const request=++generation.current;
+    try {
+      const result=await call('issue-card',{issueKey});
+      if(request===generation.current){setInfo(result);setError('');}
+    } catch(e) {
+      if(request===generation.current){setInfo(null);setError(e.message);}
+    }
+  },[issueKey]);
+  useEffect(()=>{
+    refresh();
+    window.addEventListener('focus',refresh);
+    return ()=>{generation.current++;window.removeEventListener('focus',refresh);};
+  },[refresh]);
+  const boardKey=info?.boardKey || (info?.choices?.includes(choice) ? choice : null);
+  useEffect(()=>{
+    const subscription=events.on(boardChangeEvent,async event=>{
+      if(event?.issueKey===issueKey || event?.issueKey===boardKey)await refresh();
+    }).catch(()=>null);
+    return ()=>{subscription.then(listener=>listener?.unsubscribe()).catch(()=>{});};
+  },[issueKey,boardKey,refresh]);
+  const canOpen=info?.registered || !!(choice && boardKey===choice);
+  const open=async()=>{
+    try {
+      await new Modal({resource:'main',size:'xlarge',context:{workspace:true,importing:!canOpen,boardKey:boardKey || issueKey},onClose:()=>{refresh();}}).open();
+    } catch(e){setError(e.message);}
+  };
+  return <section className="issue-card">
+    <strong>{info?.name || issueKey}</strong>
+    <p role="status">{error || (info ? info.message : 'Reading board…')}</p>
+    {info?.choices?.length>0 && <select aria-label="Associated board" value={boardKey || ''} onChange={e=>setChoice(e.target.value)}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}
+    {info && <button className="primary" disabled={!!(info.choices?.length&&!boardKey)} onClick={open}>{canOpen ? 'Open PCB viewer' : 'Import PCB'}</button>}
+    {error && <button onClick={refresh}>Retry</button>}
+  </section>;
 }
 function App() {
   useEffect(()=>{view.theme?.enable().catch(()=>{});},[]);
@@ -343,7 +383,7 @@ function App() {
     );
   if (!ctx) return <p className="loading">Connecting to Jira…</p>;
   return ctx.extension.issue ? (
-    ctx.extension.modal?.workspace ? <Review issueKey={ctx.extension.modal.boardKey || ctx.extension.issue.key} startImport={ctx.extension.modal.importing} /> : <IssueCard issueKey={ctx.extension.issue.key} />
+    ctx.extension.modal?.workspace ? <Review issueKey={ctx.extension.modal.boardKey || ctx.extension.issue.key} startImport={ctx.extension.modal.importing} /> : <IssueCard key={ctx.extension.issue.key} issueKey={ctx.extension.issue.key} />
   ) : (
     <Hub projectKey={ctx.extension.project.key} />
   );

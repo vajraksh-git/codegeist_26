@@ -20,15 +20,27 @@ host = subprocess.Popen(
     text=True,
 )
 bridge = """
+const boardEvents=new BroadcastChannel('fixture-forge-events');
 window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
   if(op==="invoke")window.invocations.push(args.functionKey);
-  const hub=location.search.includes('hub');
-  if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'},modal:{workspace:true}})}};
+  const params=new URLSearchParams(location.search);
+  const hub=params.has('hub'), card=params.has('card'), issueContext=params.get('issue')||'HW-1';
+  const modalBoardKey=params.has('modal')?issueContext:undefined;
+  if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:issueContext},
+    ...(card?{}:{modal:{workspace:true,importing:params.has('modal'),boardKey:modalBoardKey}})})}};
+  if(op==='openModal'){window.fixtureModal=args;return true;}
+  if(op==='navigate'){window.fixtureNavigation=args;return true;}
+  if(op==='on'){
+    const listener=e=>{if(e.data.event===args.event)args.callback(e.data.payload);};
+    boardEvents.addEventListener('message',listener);
+    return {unsubscribe:()=>boardEvents.removeEventListener('message',listener)};
+  }
+  if(op==='emit'){boardEvents.postMessage(args);return true;}
   if(op==='isRovoEnabled') return !location.search.includes('without-rovo');
   if(op==='openRovo') {window.rovoLaunch=args;return true;}
   if(op==='invoke') {
     if(args.functionKey==='pin'&&window.failNextComment){window.failNextComment=false;return {error:'Fixture comment persistence failed'};}
-    const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
+    const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub,issueContext,modalBoardKey})})).json();
     if(args.functionKey==='panel')window.lastPanelWarm=result.data?.geometryUnchanged===true;
     if(args.functionKey==='live' && window.delayNextLive){window.delayNextLive=false; await new Promise(resolve=>window.releaseLive=resolve);}
     return result;
@@ -329,6 +341,51 @@ try:
         page.locator('.review-row').first.click()
         expect(page.locator('canvas')).to_be_visible()
         assert not page.evaluate('window.lastPanelWarm')
+        # Exercise the issue-card refresh when a separate modal commits a Confluence import.
+        modal_context=browser.new_context(viewport={'width':1400,'height':900})
+        card=modal_context.new_page()
+        card.add_init_script(bridge)
+        card.goto(url+'/?card&issue=HW-22')
+        card.get_by_role('button',name='Import PCB',exact=True).click()
+        assert card.evaluate('window.fixtureModal.context')=={'workspace':True,'importing':True,'boardKey':'HW-22'}
+        review=modal_context.new_page()
+        review.add_init_script(bridge)
+        review.goto(url+'/?modal&issue=HW-22')
+        review.get_by_role('tab',name='Confluence attachments',exact=True).click()
+        review.get_by_label('Baseline revision (.kicad_pcb)',exact=True).select_option('cf:71:att11:2')
+        review.get_by_label('Candidate revision (.kicad_pcb)',exact=True).select_option('cf:71:att12:2')
+        review.get_by_role('button',name='Validate selection',exact=True).click()
+        review.get_by_role('button',name='Compare selected files',exact=True).click()
+        expect(review.locator('canvas')).to_be_visible()
+        expect(card.get_by_role('button',name='Open PCB viewer',exact=True)).to_be_visible()
+        card.evaluate('window.fixtureModal.onClose()')
+        card.get_by_role('button',name='Open PCB viewer',exact=True).click()
+        assert card.evaluate('window.fixtureModal.context.importing') is False
+        review.get_by_role('button',name='HW-22 ↗',exact=True).click()
+        assert review.evaluate('window.fixtureNavigation.url')=='/browse/HW-22'
+        review.get_by_role('button',name='Ask about this board',exact=True).click()
+        assert 'HW-22' in review.evaluate('window.rovoLaunch.prompt')
+        card.goto(url+'/?card&issue=HW-1')
+        expect(card.get_by_role('button',name='Open PCB viewer',exact=True)).to_be_visible()
+        card.get_by_role('button',name='Open PCB viewer',exact=True).click()
+        assert card.evaluate('window.fixtureModal.context.boardKey')=='HW-1'
+        page.goto(url+'/?hub')
+        page.locator('.review-row').filter(has_text='HW-22').click()
+        expect(page.locator('canvas')).to_be_visible()
+        button('HW-22 ↗').click()
+        assert page.evaluate('window.fixtureNavigation.url')=='/browse/HW-22'
+        tab('Files').click()
+        page.get_by_text('Source details',exact=True).click()
+        page.get_by_role('button',name='Power release ↗',exact=True).first.click()
+        page.wait_for_function("window.fixtureNavigation?.url==='https://jira.invalid/wiki/pages/viewpage.action?pageId=71'")
+        assert page.evaluate('window.fixtureNavigation.url')=='https://jira.invalid/wiki/pages/viewpage.action?pageId=71'
+        tab('Confluence attachments').click()
+        page.get_by_label('Baseline revision (.kicad_pcb)',exact=True).select_option('cf:71:att11:2')
+        page.get_by_label('Candidate revision (.kicad_pcb)',exact=True).select_option('cf:71:att12:2')
+        button('Validate selection').click()
+        button('Compare selected files').click()
+        expect(page.locator('#workspace-tab-Viewer')).to_have_attribute('aria-selected','true')
+        modal_context.close()
         assert not page.evaluate("window.violations"),page.evaluate("window.violations")
         assert not errors,errors
         print("Passed viewer-first list and five tabs, single-file and comparison imports, comments/tasks, historical switching, responsive light/dark widths, keyboard navigation and CSP.")

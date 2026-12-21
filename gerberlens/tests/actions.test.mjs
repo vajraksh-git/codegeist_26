@@ -11,7 +11,7 @@ test('tool status comes from individual Jira issue reads and discussion excerpts
   configure({canReadLibrary:false});
   const status=await api.health({issueKey:issue.key,componentRef:'U1',includeContext:true},ctx);
   assert.equal(status.linked[0].status,'In Progress');
-  assert.equal(status.linked[0].url,'/browse/'+created.data.key);
+  assert.equal(status.linked[0].url,'https://jira.invalid/browse/'+created.data.key);
   assert.equal(status.discussionContext.jira[0].status,undefined);
   assert.match(status.discussionContext.rationale,/unknown/);
   assert.ok(status.discussionContext.linkedPagesUnavailable || !status.discussionContext.confluence.some(page=>page.text));

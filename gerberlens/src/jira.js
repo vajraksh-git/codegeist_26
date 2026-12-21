@@ -2,6 +2,7 @@ import api, { route } from '@forge/api';
 import { randomUUID } from 'node:crypto';
 import { MAX_FILE, supported, isBoard, parseFile, combineArtwork } from './pcb/import.mjs';
 import { readLibraryFile } from './confluence.js';
+import { jiraIssuePattern } from './navigation.mjs';
 
 export const uiClient = () => api.asUser();
 export const actionClient = () => api.asApp();
@@ -31,8 +32,9 @@ const post = (body) => ({
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
 });
-export function issueInfo(client, key) {
-  if (!/^[A-Z][A-Z0-9_]*-[1-9]\d*$/i.test(key || '')) throw Error('Enter a Jira issue key such as HW-12.');
+export function issueInfo(client, key, { allowId = false } = {}) {
+  if (!jiraIssuePattern.test(key || '') && !(allowId && /^[1-9]\d*$/.test(key || '')))
+    throw Error('Enter a Jira issue key such as HW-12.');
   return json(client, route`/rest/api/3/issue/${key}?fields=project,attachment,issuetype,security,description,parent,issuelinks,summary,status`);
 }
 export async function requirePermission(client, key, permissions) {
@@ -205,7 +207,7 @@ export async function createFollowup(client, guard, issue, input, changes, markS
       description: {
         type: 'doc',
         version: 1,
-        content: [...lines.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })),...(input.contextUrl?[{type:'paragraph',content:[{type:'text',text:'Open Jira board review',marks:[{type:'link',attrs:{href:input.contextUrl}}]}]}]:[])],
+        content: [...lines.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] })),...(input.contextUrl?[{type:'paragraph',content:[{type:'text',text:'Open board Jira issue '+issue.key,marks:[{type:'link',attrs:{href:input.contextUrl}}]}]}]:[])],
       },
     };
     if(input.assignee)fields.assignee={accountId:input.assignee};

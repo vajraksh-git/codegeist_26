@@ -1,5 +1,7 @@
 import { route } from '@forge/api';
 import { supported, MAX_FILE } from './pcb/import.mjs';
+import { confluencePagePath, websiteOrigin } from './navigation.mjs';
+import { installationSites } from './site.js';
 
 const pageIdPattern = /^\d+$/;
 const attachmentIdPattern = /^(?:att)?\d+$/;
@@ -20,7 +22,7 @@ async function confluenceJson(client, path) {
 async function getPage(client, id) {
   if (!pageIdPattern.test(id)) throw Error('Choose a valid Confluence page.');
   const page = await confluenceJson(client, route`/wiki/api/v2/pages/${id}`);
-  return { id: String(page.id), title: page.title, url: '/wiki/pages/viewpage.action?pageId=' + page.id };
+  return { id: String(page.id), title: page.title, url: confluencePagePath(id) };
 }
 export async function pageHardware(client, id) {
   const page = await getPage(client, id),
@@ -50,10 +52,10 @@ export async function pageHardware(client, id) {
   } while (cursor);
   return { page, files };
 }
-function linkedPage(link, siteUrl) {
+function linkedPage(link, sites) {
   try {
     const url = new URL(link.object?.url);
-    if (url.protocol !== 'https:' || (siteUrl && url.origin !== new URL(siteUrl).origin)) return null;
+    if (url.protocol !== 'https:' || url.username || url.password || !sites.has(url.origin)) return null;
     const wiki = url.pathname.startsWith('/wiki/') || /confluence/i.test(link.application?.typeName || '');
     if (!wiki) return null;
     const id =
@@ -65,7 +67,7 @@ function linkedPage(link, siteUrl) {
     return null;
   }
 }
-export async function listSources(issue, client, { searchQuery = '', pageId, searchCursor }, context) {
+export async function listSources(issue, client, { searchQuery = '', pageId, searchCursor }, context = {}, knownSites) {
   if (pageId) return pageHardware(client, String(pageId));
   const query = String(searchQuery).trim().slice(0, 160);
   if (query) {
@@ -89,13 +91,10 @@ export async function listSources(issue, client, { searchQuery = '', pageId, sea
   if (!res.ok) throw Error('Could not read Jira page links (' + res.status + '). Search by page title.');
   const links = await res.json();
   if (!links.length) return { pages: [] };
-  let siteUrl = context.siteUrl;
-  if (!siteUrl) {
-    const info = await client.requestJira(route`/rest/api/3/serverInfo`);
-    if (!info.ok) throw Error('Could not resolve the Jira site for linked pages. Search by page title.');
-    siteUrl = (await info.json()).baseUrl;
-  }
-  const ids = [...new Set(links.map((link) => linkedPage(link, siteUrl)).filter(Boolean))];
+  const sites = knownSites || await installationSites(client, context, true);
+  const allowed = new Set([sites.jira, sites.confluence, sites.canonical, websiteOrigin(context.siteUrl)].filter(Boolean));
+  if (!allowed.size) throw Error('Could not resolve the Jira site for linked pages. Search by page title.');
+  const ids = [...new Set(links.map((link) => linkedPage(link, allowed)).filter(Boolean))];
   const pages = await Promise.all(
     ids.map(async (id) => {
       try {

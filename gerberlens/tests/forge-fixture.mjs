@@ -12,6 +12,12 @@ const rows = new Map(),
   tasks = [];
 export const libraryFiles = new Map();
 export const additionalIssues=new Map();
+export function seedLinkedIssue(key='HW-22',id='1022') {
+  const record={id,key,self:'https://api.atlassian.com/ex/jira/fixture/rest/api/3/issue/'+id,
+    fields:{project:{id:'100',key:'HW'},summary:'Confluence PCB '+key,issuetype:{subtask:false},attachment:[]}};
+  additionalIssues.set(key,record);
+  return record;
+}
 let canReadLibrary = true, restDelayMs = 0;
 const pause = () => new Promise(resolve => setTimeout(resolve, restDelayMs));
 export async function seedLibrary() {
@@ -38,6 +44,7 @@ let allow = true,
 const issue = {
   id: '1001',
   key: 'HW-1',
+  self: 'https://api.atlassian.com/ex/jira/fixture/rest/api/3/issue/1001',
   fields: { project: { id: '100', key: 'HW' }, issuetype: { subtask: false }, attachment: [] },
 };
 export const visibleBug = {
@@ -141,18 +148,20 @@ function client(actor) {
       if(restDelayMs) await pause();
       const url = new URL(path, 'https://jira.invalid'),
         endpoint = url.pathname.slice('/rest/api/3/'.length);
+      if(endpoint==='serverInfo')return reply({baseUrl:'https://jira.invalid'});
       if(endpoint==='myself')return reply({displayName:'Fixture reviewer'});
       if(endpoint==='user/assignable/search')return reply([{accountId:'fixture-assignee',displayName:'Fixture Assignee'}]);
       if(/issue\/createmeta\/[^/]+\/issuetypes\/[^/]+$/.test(endpoint))return reply({fields:[{fieldId:'priority',allowedValues:[{id:'1',name:'High'}]},{fieldId:'assignee'}],total:2});
-      if (endpoint === 'issue/HW-1/remotelink')
+      if (endpoint === 'issue/HW-1/remotelink' || /^issue\/HW-22\/remotelink$/.test(endpoint))
         return reply([
           { object: { url: 'https://jira.invalid/wiki/spaces/HW/pages/71/Power' } },
           { object: { url: 'https://other.invalid/wiki/spaces/HW/pages/72/Other' } },
         ]);
       if (['issue/HW-1/comment','issue/HW-2/comment'].includes(endpoint))
         return allow ? reply({total:1,comments:[{id:'123',created:'2026-01-01',body:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Review U1 routing; rationale not recorded.'}]}]}}]}) : reply({},404);
-      if (endpoint === 'issue/HW-1') return allow ? reply(issue) : reply({}, 404);
-      const extra=additionalIssues.get(endpoint.replace(/^issue\//,''));
+      if (endpoint === 'issue/HW-1' || endpoint === 'issue/1001') return allow ? reply(issue) : reply({}, 404);
+      const lookup=endpoint.replace(/^issue\//,'');
+      const extra=additionalIssues.get(lookup)||[...additionalIssues.values()].find(record=>record.id===lookup);
       if(extra)return allow?reply(extra):reply({},404);
       if (endpoint === 'issue/HW-2') return allow ? reply(visibleBug) : reply({},404);
       if (endpoint === 'issueLink') return new Response(null,{status:201});
@@ -246,7 +255,7 @@ registerHooks({
 });
 const api = await import('../src/index.js');
 const ctx = { principal: { accountId: 'actor-id' } };
-const panel = async(functionKey, payload = {}, projectOnly = false) => {
+const panel = async(functionKey, payload = {}, projectOnly = false, issueContext = issue.key, modalBoardKey) => {
   if(functionKey==='fixture-import'){
     const selection={};
     for(const [slot,name] of Object.entries({a:'PowerCtrl_RevA.kicad_pcb',b:'PowerCtrl_RevB.kicad_pcb',art:'PowerCtrl_Profile.gko'})){
@@ -263,7 +272,8 @@ const panel = async(functionKey, payload = {}, projectOnly = false) => {
       context: {
         accountId:'actor-id',
         siteUrl: 'https://jira.invalid',
-        extension: { project: issue.fields.project, ...(projectOnly ? {} : { issue: { key: issue.key } }) },
+        extension: { project: issue.fields.project, ...(projectOnly ? {} : { issue: { key: issueContext },
+          ...(modalBoardKey ? {modal:{boardKey:modalBoardKey}} : {}) }) },
       },
     },
     ctx,

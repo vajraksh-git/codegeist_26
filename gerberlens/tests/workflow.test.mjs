@@ -90,7 +90,7 @@ test('task fallback handles both a missing type and a rejected parent, atomicall
 test('deleted or hidden source attachments invalidate stored board access', async () => {
   issue.fields.attachment.pop();
   assert.equal((await panel('panel')).data.stale, true);
-  assert.match((await api.summary({ issueKey: issue.key }, ctx)).error, /Import/);
+  assert.equal((await api.summary({ issueKey: issue.key }, ctx)).code, 'SOURCE_UNAVAILABLE');
   assert.equal((await panel('hub', {}, true)).data.boards.length, 0);
 });
 
