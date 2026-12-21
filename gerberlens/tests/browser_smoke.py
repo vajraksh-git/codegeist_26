@@ -24,6 +24,8 @@ window.invocations=[];window.__bridge={callBridge:async(op,args)=>{
   if(op==="invoke")window.invocations.push(args.functionKey);
   const hub=location.search.includes('hub');
   if(op==='getContext') return {extension:{project:{key:'HW',id:'100'},...(hub?{}:{issue:{key:'HW-1'},modal:{workspace:true}})}};
+  if(op==='isRovoEnabled') return !location.search.includes('without-rovo');
+  if(op==='openRovo') {window.rovoLaunch=args;return true;}
   if(op==='invoke') {
     if(args.functionKey==='pin'&&window.failNextComment){window.failNextComment=false;return {error:'Fixture comment persistence failed'};}
     const result=await (await fetch('/invoke',{method:'POST',body:JSON.stringify({...args,hub})})).json();
@@ -57,6 +59,10 @@ try:
         expect(page.locator("#workspace-tab-Viewer")).to_have_attribute("aria-selected","true")
         expect(page.locator("#workspace-tab-Changes")).to_be_disabled()
         expect(page.locator("canvas")).to_be_visible()
+        button('Ask about this board').click()
+        launch=page.evaluate('window.rovoLaunch')
+        assert launch['agentName']=='GerberLens'
+        assert all(label in launch['prompt'] for label in ['HW-1','expectedBoardId','comparisonId','expectedBaseline','revisionSlot'])
         # Real canvas measurement on the 78 x 48 mm fixture, including mirrored coordinates.
         canvas=page.locator("canvas")
         canvas.scroll_into_view_if_needed()

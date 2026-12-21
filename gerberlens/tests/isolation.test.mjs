@@ -120,7 +120,9 @@ test('ordered comparisons isolate comments and tasks, preserve legacy work and e
   assert.ok((await panel('task',{expectedComparison:backward,number:comment.number})).error);
   assert.equal((await api.diff({issueKey:issue.key,expectedBaseline:forward.a,expectedCandidate:forward.b},ctx)).code,'REVISION_CHANGED');
   const historical=await api.diff({issueKey:issue.key,comparisonId:forwardId,expectedBoardId:forward.boardId},ctx);
-  assert.deepEqual(historical.comparison,forward);assert.ok(historical.reviewTasks.some(w=>w.key===task.key));
+  assert.deepEqual(historical.comparison,forward);
+  const historicalWork=await api.health({issueKey:issue.key,comparisonId:forwardId,expectedBoardId:forward.boardId},ctx);
+  assert.ok(historicalWork.reviewTasks.some(w=>w.key===task.key));
   await success('link-review-work',{expectedComparison:backward,componentRef:'U1',targetKey:linked.key});
   const backWork=(await success('live',{expectedComparison:backward})).reviewTasks;
   assert.deepEqual(backWork[0].carriedFrom,[forward]);

@@ -219,3 +219,11 @@ PD-9 previously inferred MotorCtrl from a shared Confluence page while its modal
 - 48/48 Node tests passed. Fixtures cover mixed millimeter/inch Gerber and plated/non-plated drill alignment, rotated KiCad components, invalid files, ZIP limits, and a known 3–4–5 measurement.
 - The built application passed the browser suite for measured distances, synchronized comparison coordinates, fullscreen, PNG and CSV downloads, layer isolation and correction, net selection, existing Jira workflows and CSP.
 - Vite production build and Forge lint passed. The development deployment uses the existing app identity and permissions.
+
+## GerberLens agent and MCP simplification
+
+- Audited the existing seven authenticated MCP tools. The four read tools provide board details, revision differences, activity and recorded test evidence. The three write tools retain their identifiers and require user confirmation. The contextual agent exposes the three PCB reads and helps draft follow-ups in chat.
+- The board action supplies the registered board identity, exact ordered comparison, revision slot and optional component. The Forge bridge gates availability. Results use bounded pages, exact references and explicit associations.
+- Fresh Jira issue status is returned once per explicitly linked issue with a read timestamp. Diff and document responses do not provide competing status fields. Verified baseline live PD-7: PD-18 and PD-20 are To Do; other explicitly linked tasks are Done or In Progress. The prior generated response was unavailable for reconstructing the precise mismatch.
+- Authenticated baseline PD-7 and PD-9 showed separate board identities and reversed U1 net changes on pads 18 and 48, with no linked work on PD-9. PD-5 initially rejected the saved source check; slot-by-slot identity matching now avoids false mismatches from KVS key ordering while preserving byte checks.
+- 50/50 tests, compiled browser smoke including the contextual bridge payload, and Vite build passed. Forge lint completed without issues.

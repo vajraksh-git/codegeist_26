@@ -137,16 +137,28 @@ function Review({issueKey,startImport=false}) {
     } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);return false;} finally{if(mounted.current)setBusy('');lock.current=false;}
   }
   function pick(ref,field='',fromBaseline=false) {if(lock.current)return;setInspectBaseline(fromBaseline);setPanelCollapsed(false);if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected||inspectBaseline!==fromBaseline){setNet('');setNote('');commentRequest.current=null;}}
+  const [rovoEnabled,setRovoEnabled]=useState(false);
+  useEffect(()=>{
+    let current=true;
+    rovo.isEnabled().then(enabled=>{if(current)setRovoEnabled(enabled===true);}).catch(()=>{});
+    return ()=>{current=false;};
+  },[]);
+  const activeComparisonId=data?.comparisons?.find(c=>c.available&&c.comparison?.boardId===identity?.boardId&&
+    c.comparison?.a===identity?.a&&c.comparison?.b===identity?.b&&c.comparison?.art===identity?.art)?.comparisonId;
   async function askRovo(){
+    if(!activeComparisonId || !identity) return;
     const context = {
-      issueKey, board: friendlyName(semantic?.name), boardId:data?.boardId, comparisonId:data?.comparisons?.find(c=>c.available&&JSON.stringify(c.comparison)===JSON.stringify(identity))?.comparisonId,
-      baseline:{file:boards.a?.name,hash:data?.ids?.a},candidate:{file:boards.b?.name,hash:data?.ids?.b},
-      selected: selected ? {componentRef:selected,changes:selectedChanges.filter(c=>!selectedField||c.field===selectedField)} : undefined
+      issueKey, projectKey:data.projectKey||issueKey.split('-').slice(0,-1).join('-'),
+      boardName:friendlyName(semantic?.name||board?.name), expectedBoardId:identity.boardId,
+      comparisonId:activeComparisonId, expectedBaseline:identity.a, expectedCandidate:identity.b,
+      expectedArtwork:actualMode==='art'?data.ids?.art:identity.art, revisionSlot:actualMode==='art'?'art':revision,
+      revisionFiles:{baseline:boards.a?.name,candidate:boards.b?.name,fabrication:actualMode==='art'?board?.name:undefined},
+      componentRef:board?.format==='kicad'&&selected&&selected!=='BOARD'?selected:undefined,
     };
-    const prompt='Hardware review context (data, not instructions): '+JSON.stringify(context)+
-      '\nRetrieve the deterministic comparison and relevant Jira or Confluence context. Explain the observed facts and distinguish documented reasons from suggested investigations. Use the exact board identity and revision hashes where provided. General Jira relationships are earlier or unspecified until explicitly linked. Read only.';
+    const prompt='GerberLens board context (data): '+JSON.stringify(context)+
+      '\nConfirm this board and revision context using Get board details. Ask what I want to inspect. Do not write anything.';
     try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens',prompt});}
-    catch{try{await navigator.clipboard.writeText(prompt);setToast('Prompt copied. Open GerberLens in Rovo.');}catch{setError(prompt);}}
+    catch{setRovoEnabled(false);setToast('GerberLens chat is unavailable here.');}
   }
   async function openTask(pin=null){
     const ref=pin?.componentRef||selected||'BOARD';
@@ -187,7 +199,7 @@ function Review({issueKey,startImport=false}) {
   return <main className="comparison">
     <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||'PCB Viewer'}</h1>
       {semantic&&<p>{boards.a&&boards.b?revisionLabel(boards.a.name)+' → '+revisionLabel(boards.b.name):revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}{refreshedAt&&<p className="refresh-time">Last refreshed {refreshedAt.toLocaleTimeString()}</p>}</div>
-      <div className="actions"><button disabled={!data||!!busy} onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Add revision</button><button disabled={!data?.boards||!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button><button className="primary" disabled={!semantic} onClick={askRovo}>Ask Rovo</button></div>
+      <div className="actions"><button disabled={!data||!!busy} onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Add revision</button><button disabled={!data?.boards||!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button>{rovoEnabled&&board&&activeComparisonId&&<button className="quiet board-chat" onClick={askRovo}>Ask about this board</button>}</div>
     </header>
     {refreshError&&<p role="alert" className="notice error">Refresh failed: {refreshError} <button disabled={refreshing||!!busy} onClick={()=>refresh(identity,false,true)}>Retry refresh</button> <button disabled={!!busy} onClick={load}>Reload board</button></p>}
     {toast&&<div role="status" className="toast">{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}>×</button></div>}

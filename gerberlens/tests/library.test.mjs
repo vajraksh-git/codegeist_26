@@ -1,3 +1,4 @@
+import { confirmedWrite } from './forge-fixture.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -61,7 +62,8 @@ test('linked pages, title search, complete paginated file list, version-pinned i
   assert.equal(summary.componentCount, 19);
   assert.equal(summary.releaseFiles[0].version, 2);
   assert.equal(summary.releaseFiles[0].pageTitle, 'Power release');
-  assert.equal((await api.diff(input, ctx)).changes.length, 4);
+  assert.equal((await api.diff(input, ctx)).changes.length, 1);
+  assert.equal((await api.diff({...input,componentRef:undefined}, ctx)).changes.length, 4);
   assert.equal((await api.health(input, ctx)).affected.length,0);
   assert.equal((await api.health(input, ctx)).generalJiraWork[0].key,'HW-2');
   await data('link-review-work',{expectedComparison:{boardId:opened.boardId,a:opened.ids.a,b:opened.ids.b},componentRef:'U1',targetKey:'HW-2'});
@@ -72,8 +74,8 @@ test('linked pages, title search, complete paginated file list, version-pinned i
   assert.equal(detail.discussionContext.confluence[0].pageId,'71');
   assert.match(detail.discussionContext.confluence[0].text,/gerberlens.contract.v1/);
   assert.ok(calls.some(([actor,url])=>actor==='actor:actor-id'&&url.includes('/comment?')));
-  assert.equal((await api.pin(input, ctx)).componentRef, 'U1');
-  assert.ok((await api.task(input, ctx)).key);
+  assert.equal((await confirmedWrite(api.pin, input, ctx)).componentRef, 'U1');
+  assert.ok((await confirmedWrite(api.task, input, ctx)).key);
   assert.equal((await data('hub', {}, true)).boards.length, 1);
   assert.ok(calls.some(([actor, url]) => actor === 'actor:actor-id' && url.includes('/wiki/api/v2/')));
   assert.ok(calls.some(([, url]) => url.endsWith('/download?version=2')));
@@ -81,7 +83,8 @@ test('linked pages, title search, complete paginated file list, version-pinned i
     (await panel('importFromConfluence', { ...selection, revAAttachmentId: 'att999' })).error,
     /selected Confluence page/,
   );
-  assert.equal((await api.diff(input, ctx)).changes.length, 4);
+  assert.equal((await api.diff(input, ctx)).changes.length, 1);
+  assert.equal((await api.diff({...input,componentRef:undefined}, ctx)).changes.length, 4);
 });
 test('revoked Confluence access closes cached panel, project index, pins and all MCP surfaces', async () => {
   await data('importFromConfluence', selection);

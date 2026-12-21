@@ -1,3 +1,4 @@
+import { confirmedWrite } from './forge-fixture.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -52,8 +53,8 @@ test('all agent reads enforce visibility and map only caller-visible issue IDs',
 test('concurrent spatial pins, safe subtask creation, repeat clicks, resolution and hub', async () => {
   const input = { issueKey: issue.key, componentRef: 'U1', note: 'Verify pin 14', severity: 'warning' };
   const [one, two] = await Promise.all([
-    api.pin(input, ctx),
-    api.pin({ ...input, note: 'Review the harness' }, ctx),
+    confirmedWrite(api.pin, input, ctx),
+    confirmedWrite(api.pin, { ...input, note: 'Review the harness' }, ctx),
   ]);
   assert.deepEqual([one.number, two.number].sort(), [1, 2]);
   assert.equal((await panel('pins')).data.length, 2);
@@ -77,14 +78,14 @@ test('task fallback handles both a missing type and a rejected parent, atomicall
     description: 'Confirm fit',
   };
   configure({ subAvailable: false });
-  const r = await api.task(input, ctx);
+  const r = await confirmedWrite(api.task, input, ctx);
   assert.equal(r.type, 'Task');
   assert.equal(tasks.at(-1).update.issuelinks[0].add.outwardIssue.key, issue.key);
   assert.match(JSON.stringify(tasks.at(-1).fields.description), /2.5 mm/);
   configure({ subAvailable: true, rejectSub: true });
-  assert.equal((await api.task({ ...input, summary: 'Second opening' }, ctx)).type, 'Task');
+  assert.equal((await confirmedWrite(api.task, { ...input, summary: 'Second opening' }, ctx)).type, 'Task');
   assert.equal(tasks.length, 2);
-  assert.match((await api.pin({ ...input, componentRef: 'XYZ99' }, ctx)).error, /Unknown component/);
+  assert.match((await confirmedWrite(api.pin, { ...input, componentRef: 'XYZ99' }, ctx)).error, /Unknown component/);
 });
 test('deleted or hidden source attachments invalidate stored board access', async () => {
   issue.fields.attachment.pop();
@@ -101,9 +102,9 @@ test('a lost Jira create response recovers the original linked issue on retry', 
     description: 'Check PA5',
   };
   configure({ loseReply: true });
-  assert.match((await api.task(input, ctx)).error, /Connection closed/);
+  assert.match((await confirmedWrite(api.task, input, ctx)).error, /Connection closed/);
   configure({ loseReply: false });
-  assert.equal((await api.task(input, ctx)).key, 'HW-10');
+  assert.equal((await confirmedWrite(api.task, input, ctx)).key, 'HW-10');
   assert.equal(tasks.length, 1);
 });
 

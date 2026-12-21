@@ -1,3 +1,4 @@
+import { confirmedWrite } from './forge-fixture.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -138,8 +139,8 @@ test('single attached board supports summary and caller-visible health before an
     assert.equal(h.blockers,undefined);
     assert.equal((await api.diff(base, ctx)).code, 'TWO_REVISIONS_REQUIRED');
   }
-  assert.equal((await api.pin(base, ctx)).componentRef, 'U1');
-  assert.equal((await api.task(base, ctx)).parent, issue.key);
+  assert.equal((await confirmedWrite(api.pin, base, ctx)).componentRef, 'U1');
+  assert.equal((await confirmedWrite(api.task, base, ctx)).parent, issue.key);
 });
 test('Gerber-only multi-file review includes solder mask and Excellon hits, and all tools handle missing components', async () => {
   const a = attach('fabrication.gts', await readFile(new URL('./fixtures/fabrication/mask.gbr', import.meta.url)));

@@ -290,3 +290,10 @@ export function reset() {
   rejectSub = false;
   subAvailable = true;
 }
+
+// Existing success-path tests model a user reviewing a preview before approval.
+export async function confirmedWrite(tool,input,context) {
+  const proposal=await tool(input,context);
+  if(proposal.code!=='CONFIRMATION_REQUIRED') return proposal;
+  return tool({...input,confirmed:true,expectedComparisonId:proposal.comparisonId},context);
+}
