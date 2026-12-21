@@ -1,0 +1,5 @@
+{
+  "description": "Demonstration-only firmware interface expectation, not production code or a verified MCU mapping",
+  "component": "U1",
+  "pads": { "18": "TIM1_CH1", "48": "TIM1_CH1" }
+}

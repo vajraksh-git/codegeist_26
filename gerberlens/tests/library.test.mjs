@@ -63,6 +63,12 @@ test('linked pages, title search, complete paginated file list, version-pinned i
   assert.equal(summary.releaseFiles[0].pageTitle, 'Power release');
   assert.equal((await api.diff(input, ctx)).changes.length, 4);
   assert.equal((await api.health(input, ctx)).affected[0].ref, 'U1');
+  const detail = await api.health({...input,includeContext:true},ctx);
+  assert.equal(detail.discussionContext.jira[0].comments[0].id,'123');
+  assert.match(detail.discussionContext.jira[0].comments[0].text,/rationale not recorded/);
+  assert.equal(detail.discussionContext.confluence[0].pageId,'71');
+  assert.match(detail.discussionContext.confluence[0].text,/gerberlens.contract.v1/);
+  assert.ok(calls.some(([actor,url])=>actor==='actor:actor-id'&&url.includes('/comment?')));
   assert.equal((await api.pin(input, ctx)).componentRef, 'U1');
   assert.ok((await api.task(input, ctx)).key);
   assert.equal((await data('hub', {}, true)).boards.length, 1);

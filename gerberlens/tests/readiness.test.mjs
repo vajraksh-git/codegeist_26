@@ -161,3 +161,20 @@ test('Gerber-only multi-file review includes solder mask and Excellon hits, and 
   assert.equal((await api.diff(base, ctx)).code, 'TWO_REVISIONS_REQUIRED');
   for (const tool of [api.pin, api.task]) assert.equal((await tool(base, ctx)).code, 'NO_COMPONENTS');
 });
+
+test('read actions return exact comparison identity and focused component evidence, reject stale context', async () => {
+  await panel('sample');
+  const diff = await api.diff(base, ctx);
+  assert.ok(diff.comparison?.a && diff.comparison?.b);
+  assert.ok(diff.invocationId);
+  const request = {...base, expectedBaseline:diff.comparison.a, expectedCandidate:diff.comparison.b};
+  const summary = await api.summary(request, ctx);
+  assert.equal(summary.componentEvidence.componentRef, 'U1');
+  assert.ok(summary.componentEvidence.baseline.pads.length);
+  assert.ok(summary.componentEvidence.candidate.pads.length);
+  assert.deepEqual(summary.componentEvidence.changes, diff.changes.filter(c=>c.ref==='U1'));
+  assert.deepEqual((await api.health(request,ctx)).comparison,diff.comparison);
+  for (const tool of [api.diff,api.summary,api.health])
+    assert.equal((await tool({...request,expectedCandidate:'stale'},ctx)).code,'REVISION_CHANGED');
+  assert.equal(tasks.length,0);
+});

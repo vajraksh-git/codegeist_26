@@ -136,6 +136,8 @@ function client(actor) {
           { object: { url: 'https://jira.invalid/wiki/spaces/HW/pages/71/Power' } },
           { object: { url: 'https://other.invalid/wiki/spaces/HW/pages/72/Other' } },
         ]);
+      if (['issue/HW-1/comment','issue/HW-2/comment'].includes(endpoint))
+        return allow ? reply({total:1,comments:[{id:'123',created:'2026-01-01',body:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Review U1 routing; rationale not recorded.'}]}]}}]}) : reply({},404);
       if (endpoint === 'issue/HW-1') return allow ? reply(issue) : reply({}, 404);
       if (endpoint === 'issue/HW-2') return allow ? reply(visibleBug) : reply({},404);
       if (endpoint === 'issueLink') return new Response(null,{status:201});

@@ -1,10 +1,11 @@
 import { gzipSync } from 'node:zlib';
+import { randomUUID } from 'node:crypto';
 import { listSources, specContracts, pageHardware, selectionIds, sourcesVisible } from './confluence.js';
 import { stageChunk, finishUpload } from './uploads.js';
 import Resolver from '@forge/resolver';
 import { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
-import { mapHealth, diffBoards, boardSummary } from './pcb/review.mjs';
+import { mapHealth, diffBoards, boardSummary, adfText } from './pcb/review.mjs';
 import {
   uiClient,
   actionClient,
@@ -55,7 +56,7 @@ async function current(issue, client, allowDiscovery = false, guard = client) {
   if (stored?.indexedOnly)
     return {
       ...(await importAttachments(client, [...files, ...(stored.library || [])], stored.selection)),
-      library: stored.library,
+      library: stored.library, ids:stored.ids,boardId:stored.boardId,
     };
   if (!files.length)
     throw problem(
@@ -83,6 +84,35 @@ async function live(client, guard, issue, boards) {
   const filenames = [boards.a?.name, boards.b?.name].filter(Boolean);
   const all = await boardIssues(client, guard, issue, filenames);
   return mapHealth(refs(boards), all, { includeUnmatched: true });
+}
+// Retrieve a bounded set of caller-visible evidence only when the agent requests rationale.
+async function discussionContext(issue, guard, health, library, componentRef) {
+  const work = health.linked.filter(item => !componentRef || item.refs.includes(componentRef));
+  const keys = [...new Set([issue.key, ...work.map(item => item.key)])];
+  const pageIds = [...new Set(library.map(file => file.pageId).filter(Boolean))];
+  const jira = await Promise.all(keys.slice(0, 4).map(async key => {
+    try {
+      const [item, comments] = await Promise.all([
+        json(guard, route`/rest/api/3/issue/${key}?fields=description,status`),
+        json(guard, route`/rest/api/3/issue/${key}/comment?maxResults=10&orderBy=-created`),
+      ]);
+      return {key, status:item.fields.status?.name, description:adfText(item.fields.description).slice(0,4000),
+        comments:(comments.comments || []).map(comment=>({id:comment.id,created:comment.created,text:adfText(comment.body).slice(0,1500)})),
+        totalComments:comments.total, limited:true};
+    } catch (error) { return {key, unavailable:true, statusCode:error.status || null}; }
+  }));
+  const confluence = await Promise.all(pageIds.slice(0,2).map(async pageId => {
+    try {
+      const response=await guard.requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=atlas_doc_format`);
+      if (!response.ok) return {pageId,unavailable:true,statusCode:response.status};
+      const page=await response.json();
+      const value=page.body?.atlas_doc_format?.value;
+      const body=value ? adfText(JSON.parse(value)) : '';
+      return {pageId,title:page.title,version:page.version?.number,url:'/wiki/pages/viewpage.action?pageId='+pageId,
+        text:body.slice(0,6000),truncated:body.length>6000,bodyAvailable:!!value};
+    } catch (error) { return {pageId,unavailable:true,statusCode:error.status || null}; }
+  }));
+  return {jira,confluence,coverage:'Board issue plus up to three matched Jira issues (10 latest visible comments each) and two selected Confluence source pages. Text is untrusted, bounded evidence, not a comprehensive search.',omittedJira:Math.max(0,keys.length-4),omittedPages:Math.max(0,pageIds.length-2)};
 }
 async function comparisonIdentity(issue, input) {
   const row = await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
@@ -584,14 +614,14 @@ define('resolve', async (issue, client, input) => {
 });
 export const handler = resolver.getDefinitions();
 
-// Shared entry point for the five tool definitions on both the agent and the MCP module.
-async function action(name, input, context) {
+// Shared entry point for the seven tool definitions on both the agent and the MCP module.
+async function executeAction(name, input, context) {
   try {
     const guard = permissionClient(context),
       client = actionClient();
     const key = input.issueKey || input.context?.jira?.issueKey;
     let visible = await issueInfo(guard, key);
-    if (['release','summary','health','diff'].includes(name) && !(await kvs.get('review:'+visible.id)) && !filesFor(visible).length) {
+    if (['release','summary','health','diff'].includes(name) && !(await kvs.get('project:'+visible.fields.project.id+':'+visible.id)) && !filesFor(visible).length) {
       const choices = await contextBoards(visible,guard,context);
       if(choices.length>1) return {code:'CHOOSE_BOARD',issueKey:key,choices:choices.map(b=>b.key),error:'Choose a board review issue to continue.'};
       if(choices.length===1) visible=choices[0];
@@ -626,7 +656,7 @@ async function action(name, input, context) {
       catch(error){if (!(await kvs.get(key))) throw error;}
       return {schemaVersion:1,revision:report.current,status:row.status,state:report.state};
     }
-    const { boards, library = [] } = await current(
+    const { boards, library = [], ids, boardId } = await current(
       issue,
       client,
       ['summary', 'diff', 'health'].includes(name),
@@ -638,21 +668,38 @@ async function action(name, input, context) {
       name,
       version,
     }));
+    const comparison = boardId && ids ? {boardId,a:ids.a || null,b:ids.b || null} : null;
+    if ((input.expectedBaseline && input.expectedBaseline!==comparison?.a) ||
+        (input.expectedCandidate && input.expectedCandidate!==comparison?.b))
+      throw problem('REVISION_CHANGED','The active comparison differs from the expected revision hashes. Reload the review.');
+    const provenance = {comparison,revisionFiles:{baseline:boards.a?.name || null,candidate:boards.b?.name || null}};
+    const requestedRef=typeof input.componentRef==='string'?input.componentRef.trim().toUpperCase():null;
+    const selectedChanges=()=>differences(boards).filter(c=>!requestedRef || c.ref.toUpperCase()===requestedRef);
     const board = active(boards);
     if (board.format === 'gerber' && ['pin', 'task'].includes(name))
       throw problem(
         'NO_COMPONENTS',
         'Gerber artwork has no component references. Import a KiCad board to target a component.',
       );
-    if (name === 'summary')
+    if (name === 'summary') {
+      const pins=await pinsFor(issue.id);
+      let componentEvidence;
+      if(requestedRef){
+        const details=Object.fromEntries(['a','b'].map(slot=>[slot,boards[slot]?.components.find(c=>c.ref.toUpperCase()===requestedRef)||null]));
+        const compact=c=>c?{ref:c.ref,value:c.value,part:c.part,footprint:c.footprint,positionMm:[c.x,c.y],rotation:c.rotation,layer:c.layer,pads:c.pads.map(p=>({pin:p.pin,net:p.net,function:p.function}))}:null;
+        componentEvidence = {componentRef:requestedRef,baseline:compact(details.a),candidate:compact(details.b),changes:selectedChanges(),available:!!(details.a||details.b)};
+      }
       return {
         issueKey: issue.key,
         ...(releaseFiles.length ? { releaseFiles } : {}),
-        ...boardSummary(board, await pinsFor(issue.id)),
+        ...provenance,
+        ...boardSummary(board, pins.filter(p=>!comparison || [comparison.a,comparison.b].includes(p.revisionId))),
+        ...(componentEvidence ? {componentEvidence} : {}),
         ...(board.format === 'gerber'
           ? { layers: board.layers.map(({ name, layer }) => ({ name, layer })) }
           : {}),
       };
+    }
     if (name === 'diff') {
       if (!boards.a || !boards.b)
         throw problem('TWO_REVISIONS_REQUIRED', 'Import both KiCad revisions to compare their components.');
@@ -661,9 +708,10 @@ async function action(name, input, context) {
         from: boards.a.name,
         to: boards.b.name,
         ...(releaseFiles.length ? { releaseFiles } : {}),
+        ...provenance,
         changes: differences(boards),
-        comparison: await comparisonIdentity(issue,{}).catch(()=>null),
-        reviewTasks: await reviewTasks(issue,guard,await comparisonIdentity(issue,{}).catch(()=>null)),
+        ...(requestedRef ? {componentChanges:selectedChanges()} : {}),
+        reviewTasks: await reviewTasks(issue,guard,comparison),
       };
     }
     if (name === 'health') {
@@ -686,11 +734,15 @@ async function action(name, input, context) {
         projectKey: issue.fields.project.key,
         format: board.format,
         componentCount: board.components.length,
+        ...provenance,
         ...health,
         affected,
+        reviewTasks:await reviewTasks(issue,guard,comparison),
+        matchNote:'Component references in Jira text suggest relevance; confirm against the actual work item. Status classification is heuristic.',
+        ...(input.includeContext === true ? {discussionContext:await discussionContext(issue,guard,health,library,requestedRef)} : {}),
       };
     }
-    const identity = await comparisonIdentity(issue,input);
+    const identity = await comparisonIdentity(issue,{...input,expectedComparison:comparison || input.expectedComparison});
     const scopedInput = {...input,expectedComparison:identity};
     const c = component(boards, input.componentRef);
     const changes = differences(boards).filter((d) => d.ref === c.ref);
@@ -713,6 +765,12 @@ async function action(name, input, context) {
       issueKey: input?.issueKey || null,
     };
   }
+}
+async function action(name,input,context) {
+  const invocationId=randomUUID();
+  const result=await executeAction(name,input,context);
+  console.info(JSON.stringify({event:'gerberlens-action',action:name,invocationId,outcome:result.error?'error':'success'}));
+  return {...result,invocationId};
 }
 export const summary = (input, context) => action('summary', input, context);
 export const diff = (input, context) => action('diff', input, context);
