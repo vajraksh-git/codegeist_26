@@ -196,3 +196,13 @@ test('pre-history active metadata and exact legacy work survive migration; chang
   assert.notEqual(duplicate.boardId,first.boardId);assert.deepEqual(duplicate.ids.a,first.ids.a);
   assert.equal((await success('live',{expectedComparison:identityOf(duplicate)})).reviewTasks.length,0);
 });
+
+test('file selection preview parses but does not replace the active board; optional single-file open preserves history',async()=>{
+  reset();const before=await success('sample'),identity=identityOf(before);
+  const preview=await success('preview-selection',{selection:{a:before.selection.a}});
+  assert.equal(preview.files[0].format,'kicad');assert.ok(preview.files[0].components>0);assert.equal(preview.changes,0);
+  assert.deepEqual(identityOf(await success('panel')),identity);
+  const id=await fixtureFile(issue,'994','PowerCtrl_RevC.kicad_pcb',bytes=>Buffer.from(bytes.toString().replace('(at 11.5 24)','(at 12 24)')));
+  const opened=await success('append-upload',{a:id,singleView:true,confirmSameBoard:true,expectedComparison:identity});
+  assert.equal(opened.ids.b,undefined);assert.equal(opened.boardId,before.boardId);assert.equal(opened.comparisons.length,2);
+});

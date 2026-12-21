@@ -39,23 +39,16 @@ function titleFor(c) {
   if(type==='Connection changed') return c.field+' · Connection changed';
   return type==='Position changed'?type+' · '+c.field.replace('Position · ',''):type==='Other changes'?c.field+' changed':type;
 }
-function investigationHint(changes) {
-  const kinds=new Set(changes.map(category));
-  if(kinds.has('Connection changed')) return 'Check whether the changed pad net is used by your work, schematic or interface specification.';
-  if(kinds.has('Position changed')) return 'Check the new location against any relevant clearance, fit or interface requirements.';
-  if(kinds.has('Value changed')) return 'Check the changed value against the relevant design or sourcing requirement.';
-  if(kinds.has('Added')||kinds.has('Removed')) return 'Check whether this component change affects existing requirements or work items.';
-  return 'Review the changed field against the relevant engineering specification.';
-}
 function LinkedWork({items}) {
   return items.length ? <ul className="work-list">{items.map((t,i)=><li key={(t.key||'hidden')+i}>
     {t.key && <Ticket id={t.key}/>} <span>{t.summary || 'Linked review'}</span> <small>{t.relationship?t.relationship+' · ':''}{t.status}</small>
   </li>)}</ul> : <p className="muted">No associated Jira work.</p>;
 }
 function Review({issueKey,startImport=false}) {
+  const [workspaceTab,setWorkspaceTab]=useState(startImport?'Files':'Viewer'),[componentSearch,setComponentSearch]=useState(''),[panelCollapsed,setPanelCollapsed]=useState(false);
   const [data,setData]=useState(null),[live,setLive]=useState(null),[error,setError]=useState(''),
-    [busy,setBusy]=useState(''),[toast,setToast]=useState(''),[importing,setImporting]=useState(startImport),
-    [mode,setMode]=useState('overlay'),[fabricationRevision,setFabricationRevision]=useState('b'),[query,setQuery]=useState(''),[filter,setFilter]=useState('All changes'),
+    [busy,setBusy]=useState(''),[toast,setToast]=useState(''),[importing,setImporting]=useState(false),
+    [mode,setMode]=useState('b'),[fabricationRevision,setFabricationRevision]=useState('b'),[query,setQuery]=useState(''),[filter,setFilter]=useState('All changes'),
     [selected,setSelected]=useState(''),[selectedField,setSelectedField]=useState(''),[locate,setLocate]=useState(null),
     [focusChanges,setFocusChanges]=useState(false),[layers,setLayers]=useState({...toggles,health:false}),
     [workMode,setWorkMode]=useState(''),[target,setTarget]=useState(''),[note,setNote]=useState(''),[commentType,setCommentType]=useState('note');
@@ -80,7 +73,7 @@ function Review({issueKey,startImport=false}) {
   const matchingWork=work.filter(w=>w.refs?.includes(selected));
   function accept(result) {
     setData(result);setLive(null);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);setWorkMode('');setRefreshedAt(null);setRefreshError('');
-    setMode(result.boards?.a&&result.boards?.b?'overlay':result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
+    setMode(result.boards?.b?'b':result.boards?.a?'a':'art');setFabricationRevision(result.boards?.b?'b':'a');
   }
   async function load() {
     if(lock.current)return;
@@ -97,7 +90,7 @@ function Review({issueKey,startImport=false}) {
       if(!mounted.current||generation!==epoch.current)return;
       if(result.changed){setRefreshError('The active comparison changed in Jira. Reload the review to switch to it.');return;}
       if(JSON.stringify(result.comparison)===JSON.stringify(expected)){
-        setLive(result);setRefreshedAt(new Date());if(manual)setToast('Review refreshed.');
+        setLive(result);setRefreshedAt(new Date());if(manual)setToast('Board refreshed.');
       }
     } catch(e){if(mounted.current&&generation===epoch.current)setRefreshError(e.message);}
     finally{if(generation===epoch.current){refreshLock.current=false;setRefreshing(false);}}
@@ -109,10 +102,10 @@ function Review({issueKey,startImport=false}) {
     if(lock.current)return false;
     lock.current=true;refreshLock.current=false;setRefreshing(false);const generation=++epoch.current;setBusy(name==='pin'?'Posting…':name==='task'?'Creating…':'Saving…');setError('');
     try {
-      const result=name==='upload'?await uploadHardware(input.files,(n,args)=>call(n,{...args,issueKey,...(n==='append-upload'?{expectedComparison:identity,newBoard:input.newBoard,confirmSameBoard:input.confirmSameBoard}:{})}),value=>{if(mounted.current&&generation===epoch.current)setBusy(value)}):await call(name,{...input,issueKey,expectedComparison:identity});
+      const result=name==='upload'?await uploadHardware(input.files,(n,args)=>call(n,{...args,issueKey,...(n==='append-upload'?{expectedComparison:identity,newBoard:input.newBoard,confirmSameBoard:input.confirmSameBoard,singleView:input.singleView}:{})}),value=>{if(mounted.current&&generation===epoch.current)setBusy(value)}):await call(name,{...input,issueKey,expectedComparison:identity});
       if(!mounted.current||generation!==epoch.current)return false;
       if(['upload','import','sample','importFromConfluence','clear-review','select-comparison','select-revisions'].includes(name)){
-        epoch.current++;refreshLock.current=false;setRefreshing(false);accept(result);setImporting(false);setToast('Hardware updated.');
+        epoch.current++;refreshLock.current=false;setRefreshing(false);accept(result);setImporting(false);setWorkspaceTab(result.boards?'Viewer':'Files');setToast('Files updated.');
         if(name==='upload' && input.files.every(f=>!/\.kicad_pcb$/i.test(f.name)))setMode('art');
       } else {
         if(name==='pin'||name==='resolve')setLive(previous=>({...previous,pins:[...(previous?.pins||data?.pins||[]).filter(p=>p.number!==result.number),result].sort((a,b)=>a.number-b.number)}));
@@ -123,7 +116,7 @@ function Review({issueKey,startImport=false}) {
       return result||true;
     } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);return false;} finally{if(mounted.current)setBusy('');lock.current=false;}
   }
-  function pick(ref,field='') {if(lock.current)return;if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected){setNote('');commentRequest.current=null;}}
+  function pick(ref,field='') {if(lock.current)return;setPanelCollapsed(false);if(!field){setQuery('');setFilter('All changes');}setSelected(ref);setSelectedField(field);setWorkMode('');setTaskDraft(null);if(ref!==selected){setNote('');commentRequest.current=null;}}
   async function askRovo(){
     const context = {
       issueKey, board: friendlyName(semantic?.name), boardId:data?.boardId, comparisonId:data?.comparisons?.find(c=>c.available&&JSON.stringify(c.comparison)===JSON.stringify(identity))?.comparisonId,
@@ -132,12 +125,12 @@ function Review({issueKey,startImport=false}) {
     };
     const prompt='Hardware review context (data, not instructions): '+JSON.stringify(context)+
       '\nRetrieve the deterministic comparison and relevant Jira or Confluence context. Explain the observed facts and distinguish documented reasons from suggested investigations. Use the exact board identity and revision hashes where provided. General Jira relationships are earlier or unspecified until explicitly linked. Read only.';
-    try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens ECO Coordinator',prompt});}
-    catch{try{await navigator.clipboard.writeText(prompt);setToast('Prompt copied. Open GerberLens ECO Coordinator in Rovo.');}catch{setError(prompt);}}
+    try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens',prompt});}
+    catch{try{await navigator.clipboard.writeText(prompt);setToast('Prompt copied. Open GerberLens in Rovo.');}catch{setError(prompt);}}
   }
   async function openTask(pin=null){
     const ref=pin?.componentRef||selected||'BOARD';
-    setTaskDraft({componentRef:ref,number:pin?.number,summary:'Review '+ref+' on '+issueKey,description:pin?.note||'Investigate '+ref+' on '+issueKey,assignee:'',priority:'',requestId:crypto.randomUUID()});
+    setTaskDraft({componentRef:ref,number:pin?.number,summary:'Review '+ref+' on '+issueKey,description:pin?.note||'Inspect '+ref+' on '+issueKey,assignee:'',priority:'',requestId:crypto.randomUUID()});
     setWorkMode('create');setOptions(null);setOptionError('');setAssigneeQuery('');setAssignees([]);
     try{setOptions(await call('task-options',{issueKey}));}catch(e){setOptionError(e.message);}
   }
@@ -150,58 +143,57 @@ function Review({issueKey,startImport=false}) {
   const commentCard=p=><article className="comment" key={p.number}><p>{p.note}</p><small>{p.author|| (p.origin==='rovo'?'Rovo':'Earlier reviewer')} · {new Date(p.createdAt||0).toLocaleString()} · {p.componentRef} · {({note:'Note',question:'Question',issue:'Issue'}[p.type]||({info:'Note',warning:'Question',blocker:'Issue'}[p.severity])||'Note')} · {p.resolved?'Resolved':'Open'} {p.revisionId===data?.ids?.art?'· Fabrication':p.revisionId===data?.ids?.a?'· '+revisionLabel(boards.a?.name):'· '+revisionLabel(boards.b?.name)}</small>{p.task?<Ticket id={p.task}/>:<button disabled={!!busy||!!taskDraft?.pending} onClick={()=>openTask(p)}>Create Jira task</button>}<button disabled={!!busy} onClick={()=>mutate('resolve',{number:p.number,resolved:!p.resolved})}>{p.resolved?'Reopen':'Resolve'}</button></article>;
   const composer=<form onSubmit={postComment}><textarea aria-label="Comment text" disabled={!!busy} value={note} onChange={e=>{setNote(e.target.value);commentRequest.current=null;}} placeholder="Add a comment" maxLength={1500}/><select aria-label="Discussion type" value={commentType} onChange={e=>setCommentType(e.target.value)}><option value="note">💬 Note</option><option value="question">? Question</option><option value="issue">⚑ Issue</option></select><button disabled={!identity||!note.trim()||!!busy}>{busy==='Posting…'?'Posting…':'Post comment'}</button></form>;
   const taskForm=taskDraft&&<form onSubmit={async e=>{e.preventDefault();const result=await mutate('task',taskDraft);if(result?.key){setTaskDraft({...taskDraft,result:result.key,pending:!!result.associationPending});if(!result.associationPending)setWorkMode('done');}}}><label>Task title<input required disabled={!!busy||taskDraft.pending} maxLength={240} value={taskDraft.summary} onChange={e=>setTaskDraft({...taskDraft,summary:e.target.value})}/></label><label>Description<textarea required disabled={!!busy||taskDraft.pending} value={taskDraft.description} onChange={e=>setTaskDraft({...taskDraft,description:e.target.value})}/></label><p>Parent or linked review: <Ticket id={issueKey}/> · {taskDraft.componentRef}</p><label>Priority<select value={taskDraft.priority} onChange={e=>setTaskDraft({...taskDraft,priority:e.target.value})}><option value="">Project default</option>{options?.priorities.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Find assignee<input disabled={!!busy||taskDraft.pending||options?.assigneeAvailable===false} value={assigneeQuery} onChange={e=>{setAssigneeQuery(e.target.value);setTaskDraft({...taskDraft,assignee:''});}} placeholder="Optional name"/></label>{assignees.map(u=><button type="button" key={u.accountId} aria-pressed={taskDraft.assignee===u.accountId} onClick={()=>setTaskDraft({...taskDraft,assignee:u.accountId})}>{u.name}</button>)}{optionError&&<p role="status">{optionError} — defaults remain available.</p>}{taskDraft.result&&<Ticket id={taskDraft.result}/>}<button className="primary" disabled={!!busy||!taskDraft.summary.trim()||!taskDraft.description.trim()}>{busy==='Creating…'?'Creating…':taskDraft.pending?'Retry association':'Create Jira issue'}</button></form>;
+  const tabs=['Viewer','Changes','Components','Activity','Files'];
+  const comparable=!!(boards.a&&boards.b);
+  const activeTab=workspaceTab==='Changes'&&!comparable?'Viewer':workspaceTab;
+  const components=board?.components||[];
+  const filteredComponents=components.filter(c=>[c.ref,c.value,c.footprint,c.part].join(' ').toLowerCase().includes(componentSearch.toLowerCase()));
   const chooseMode=m=>{setMode(m);setLocate(null);if(m!=='art')setFabricationRevision(m==='overlay'?'b':m);};
+  function activateTab(tab){setWorkspaceTab(tab);setPanelCollapsed(false);if(tab==='Changes'&&comparable&&actualMode!=='overlay')chooseMode('overlay');}
   const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected})} disabled={!board?.components.some(c=>c.ref===selected)}>Locate</button></div>
             {selectedChanges.filter(c=>!selectedField||c.field===selectedField).map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
             {component&&<details><summary>Technical details</summary><p>{component.footprint} · {component.x}, {component.y} mm · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net||'Unconnected'}</p>)}</div></details>}
-            <h3>What to investigate</h3>
-            <p className="relevance">{selectedChanges.length ? investigationHint(selectedChanges) : 'Review the component in its board context if it relates to your work.'}</p>
-            <h3>Related Jira work</h3><LinkedWork items={matchingWork}/>
+            <details><summary>Associated Jira work ({matchingWork.length})</summary><LinkedWork items={matchingWork}/>
             <button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>
             {workMode&&<div className="work-form"><div className="actions"><button aria-pressed={workMode==='link'} onClick={()=>setWorkMode('link')}>Link existing</button><button disabled={!!taskDraft?.pending} aria-pressed={workMode==='create'} onClick={()=>openTask()}>Create issue</button></div>
               {workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected}))setWorkMode('')}}><p>Link work to this comparison. Earlier associations are preserved.</p><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)} placeholder="PROJ-123"/></label><button className="primary" disabled={!!busy}>Link issue</button></form>}
-              </div>}
+              </div>}</details>
             <details><summary>Comments ({comments.filter(p=>p.componentRef===selected&&!p.resolved).length} open / {comments.filter(p=>p.componentRef===selected).length} total)</summary>{comments.filter(p=>p.componentRef===selected).map(commentCard)}{composer}</details>
           </section>) : null;
   return <main className="comparison">
-    <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||'Hardware comparison'}</h1>
-      {semantic&&<p>{boards.a&&boards.b?revisionLabel(boards.a.name)+' → '+revisionLabel(boards.b.name):revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}</div>
-      <div className="actions"><button disabled={!data||!!busy} onClick={()=>setImporting(true)}>Manage revisions</button><button disabled={!data?.boards||!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button><button className="primary" disabled={!semantic} onClick={askRovo}>Ask Rovo</button></div>
+    <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{friendlyName(semantic?.name || board?.name)||'PCB Viewer'}</h1>
+      {semantic&&<p>{boards.a&&boards.b?revisionLabel(boards.a.name)+' → '+revisionLabel(boards.b.name):revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}{refreshedAt&&<p className="refresh-time">Last refreshed {refreshedAt.toLocaleTimeString()}</p>}</div>
+      <div className="actions"><button disabled={!data||!!busy} onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Add revision</button><button disabled={!data?.boards||!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button><button className="primary" disabled={!semantic} onClick={askRovo}>Ask Rovo</button></div>
     </header>
-    {refreshedAt&&<small className="muted">Last refreshed {refreshedAt.toLocaleTimeString()}</small>}
-    {refreshError&&<p role="alert" className="notice error">Refresh failed: {refreshError} <button disabled={refreshing||!!busy} onClick={()=>refresh(identity,false,true)}>Retry refresh</button> <button disabled={!!busy} onClick={load}>Reload review</button></p>}
+    {refreshError&&<p role="alert" className="notice error">Refresh failed: {refreshError} <button disabled={refreshing||!!busy} onClick={()=>refresh(identity,false,true)}>Retry refresh</button> <button disabled={!!busy} onClick={load}>Reload board</button></p>}
     {toast&&<div role="status" className="toast">{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}>×</button></div>}
-    {error&&!importing&&<p className="notice error" role="alert">{error} <button onClick={load}>Reload review</button></p>}
+    {error&&!importing&&<p className="notice error" role="alert">{error} <button onClick={load}>Reload board</button></p>}
     {busy&&!importing&&<p role="status">{busy}</p>}
-    {importing&&data&&<ImportDrawer data={{...data,files:live?.files||data.files}} close={()=>setImporting(false)} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/>}
-    {!data?<p>Opening review…</p>:!data.boards?<section className="empty-stage"><h2>No hardware loaded</h2><p>Select baseline and candidate files to inspect engineering changes.</p><button className="primary" disabled={!!busy} onClick={()=>setImporting(true)}>Import hardware</button><button disabled={!!busy} onClick={()=>mutate('sample')}>Use sample boards</button></section>:
+
+    {!data?<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>:!data.boards?<section className="empty-stage"><h2>Open a PCB</h2><p>Choose one board file to inspect, or two revisions to compare.</p><ImportDrawer inline data={{...data,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/></section>:
     <>
       {!identity&&semantic&&<p>Register the source revisions before recording work. <button onClick={async()=>{try{await call('register-revisions',{issueKey});await load()}catch(e){setError(e.message)}}}>Register revisions</button></p>}
-      <div className="comparison-grid">
-        <section className="change-list">
-          <div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2></div>
-          <div className="filters"><input aria-label="Search changes" placeholder="Search references, values or nets" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>
-          <div>{changes.map((c,i)=><React.Fragment key={c.ref+c.field+i}><button className={'finding-row '+(selected===c.ref&&(!selectedField||selectedField===c.field)?'chosen':'')} onClick={()=>pick(c.ref,c.field)}>
-            <span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>{selected===c.ref&&(selectedField===c.field||(!selectedField&&changes.findIndex(d=>d.ref===selected)===i))&&selectedDetails}</React.Fragment>)}</div>
-          {!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':boards.a&&boards.b?'No supported changes detected.':'Import two KiCad revisions to compare.'}</p>}
-          {selected&&!changes.some(c=>c.ref===selected)&&selectedDetails}
-        </section>
+      <nav className="workspace-tabs" role="tablist" aria-label="Board workspace">{tabs.map((tab,i)=><button key={tab} id={'workspace-tab-'+tab} role="tab" aria-selected={activeTab===tab} aria-controls="workspace-panel" disabled={tab==='Changes'&&!comparable} tabIndex={activeTab===tab?0:-1} onClick={()=>activateTab(tab)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const enabled=tabs.filter(t=>t!=='Changes'||comparable);const index=enabled.indexOf(tab);const next=e.key==='Home'?enabled[0]:e.key==='End'?enabled.at(-1):enabled[(index+(e.key==='ArrowRight'?1:enabled.length-1))%enabled.length];activateTab(next);document.getElementById('workspace-tab-'+next)?.focus();}}}>{tab}{tab==='Changes'&&comparable?' ('+changeSet.length+')':tab==='Activity'?' ('+openCount+')':''}</button>)}</nav>
+      <div className={'viewer-workspace'+(panelCollapsed?' panel-collapsed':'')}>
         <section className="viewer">
-          <div className="section-head"><h2>Board comparison</h2><div className="view-strip" aria-label="Board views">{[['a',revisionLabel(boards.a?.name)],['b',revisionLabel(boards.b?.name)],['overlay','Changes']].filter(([m])=>m==='overlay'?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
-          {board?<Board key={actualMode+':'+JSON.stringify(data.ids)} revisionKey={actualMode+':'+JSON.stringify(data.ids)} board={board} old={actualMode==='overlay'?boards.a:null} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layers} pins={actualMode==='art'?[]:pins} onSelect={ref=>pick(ref)}/>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>setImporting(true)}>Choose fabrication files</button></p>}
+          <div className="section-head"><h2>Board</h2><div className="view-strip" aria-label="Board views">{[['a',revisionLabel(boards.a?.name)],['b',revisionLabel(boards.b?.name)],['overlay','Compare']].filter(([m])=>m==='overlay'?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
+          {board?<Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} old={actualMode==='overlay'?boards.a:null} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layers} pins={actualMode==='art'?[]:pins} onSelect={ref=>pick(ref)}/>:<p className="empty-stage">No fabrication files associated with this revision. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
           <div className="viewer-footer">{actualMode==='overlay'&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span><label><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Focus changes</label></>}
-            <details><summary>Viewer options</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
+            <details><summary>Layers and fabrication</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
               <div className="layerbar">{Object.entries(layerNames).filter(([k])=>k!=='health').map(([k,label])=><label key={k}><input type="checkbox" checked={layers[k]} onChange={e=>setLayers({...layers,[k]:e.target.checked})}/>{label}</label>)}</div>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details>
           </div>
 
         </section>
+        <div className="inspection-column"><button className="panel-toggle" aria-expanded={!panelCollapsed} aria-controls="workspace-panel" onClick={()=>setPanelCollapsed(v=>!v)}>{panelCollapsed?'Show panel':'Hide panel'}</button><aside hidden={panelCollapsed} className="inspection-panel" id="workspace-panel" role="tabpanel" aria-labelledby={'workspace-tab-'+activeTab}>
+          {activeTab==='Viewer'&&<><h2>Inspector</h2>{selectedDetails||<p className="muted">Select a component on the board, or open Components to search by reference.</p>}</>}
+          {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2>{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div><div className="filters"><input aria-label="Search changes" placeholder="Search references, values or nets" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
+          {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2></div><input className="component-search" aria-label="Search components" placeholder="Find reference, value or footprint" value={componentSearch} onChange={e=>setComponentSearch(e.target.value)}/>{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=><tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref)}>{c.ref}</button></td><td>{c.value}</td><td>{c.footprint}</td></tr>)}</tbody></table>:<p className="muted">Fabrication artwork has no component records.</p>}{components.length>0&&!filteredComponents.length&&<p>No matching components.</p>}</>}
+          {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><small>{openCount} open / {comments.length} comments</small></div>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">No comments yet.</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Associated Jira work</h3><LinkedWork items={work}/><button disabled={!identity||!!busy} onClick={()=>setWorkMode(workMode?'':'choose')}>Create or link Jira work</button>{workMode&&<div className="actions"><button onClick={()=>openTask()}>Create issue</button><button onClick={()=>setWorkMode('link')}>Link existing</button></div>}{workMode==='link'&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('link-review-work',{targetKey:target.trim().toUpperCase(),componentRef:selected||'BOARD'}))setWorkMode('')}}><label>Jira issue key<input required value={target} onChange={e=>setTarget(e.target.value)}/></label><button disabled={!!busy}>Link issue</button></form>}{(general.length>0||data.legacyPins?.length>0)&&<details><summary>General Jira work and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{data.legacyPins?.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
+          {activeTab==='Files'&&<><ImportDrawer inline data={{...data,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details></>}
+          {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
+        </aside></div>
       </div>
-      <details className="secondary"><summary>Linked Jira work & comments ({work.length} work · {openCount} open / {comments.length} total)</summary>{live?.parent&&<p>Parent issue: <Ticket id={live.parent.key}/> {live.parent.summary} · {live.parent.status}</p>}<LinkedWork items={work}/>{comments.map(commentCard)}</details>
-      {!selected&&<details className="secondary"><summary>Board comments</summary>{comments.filter(p=>p.componentRef==='BOARD').map(commentCard)}{composer}</details>}
-      {taskDraft&&(workMode==='create'||workMode==='done')&&<section className="secondary work-form"><div className="section-head"><h2>Jira task · {taskDraft.componentRef}</h2><button disabled={!!busy||taskDraft.pending} onClick={()=>{setTaskDraft(null);setWorkMode('')}}>Close</button></div>{workMode==='create'?taskForm:<p>Created <Ticket id={taskDraft.result}/></p>}</section>}
-      {(general.length>0||data.legacyPins?.length>0)&&<details className="secondary"><summary>Earlier or unspecified comparison work</summary><p className="muted">These Jira relationships and legacy comments have no verified association with this comparison. Link existing work explicitly to carry it forward.</p><LinkedWork items={general}/>{data.legacyPins?.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}
-      <details className="secondary"><summary>Revision sources</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p><p className='muted'>Exact revision hashes</p><code>{data.ids?.a}</code><br/><code>{data.ids?.b}</code>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>router.open(f.pageUrl)}>{f.pageTitle} ↗</button>)}</details>
     </>}
   </main>
 }
@@ -220,17 +212,17 @@ function Hub() {
   useEffect(()=>{if(!adding || !issueQuery.trim()){setIssueResults([]);return;}let active=true;const timer=setTimeout(()=>call('search-review-issues',{query:issueQuery}).then(r=>{if(active)setIssueResults(r)}).catch(e=>{if(active)setError(e.message)}),300);return ()=>{active=false;clearTimeout(timer)};},[adding,issueQuery]);
   const refresh=()=>call('hub',{compact:true}).then(r=>{setData(r);setError('')}).catch(e=>setError(e.message));
   useEffect(()=>{refresh();},[]);
-  if(selected) return <main className="hardware-page"><button className="back-link" onClick={()=>{setSelected('');refresh();}}>← Hardware Reviews</button>
+  if(selected) return <main className="hardware-page"><button className="back-link" onClick={()=>{setSelected('');refresh();}}>← Back</button>
     <Review key={selected} issueKey={selected} startImport={adding} onHubRefresh={refresh}/></main>;
   return <main className="hardware-list">
-    <header><button className="primary" onClick={()=>setAdding(v=>!v)}>+ New comparison</button></header>
+    <header><button className="primary" onClick={()=>setAdding(v=>!v)}>+ New board</button></header>
     {error && <p role="alert">{error} <button onClick={refresh}>Retry</button></p>}
-    {adding && <form onSubmit={e=>{e.preventDefault();setAdding(!data.boards.some(b=>b.issueKey===issue));setSelected(issue);}}>
+    {adding && <form onSubmit={e=>{e.preventDefault();setAdding(!data?.boards.some(b=>b.issueKey===issue));setSelected(issue);}}>
       <label>Search Jira issues<input aria-label="Find Jira issue" value={issueQuery} onChange={e=>{setIssueQuery(e.target.value);setIssue('')}} placeholder="Issue key or summary"/></label>
       <div className="issue-picker">{issueResults.map(i=><button type="button" key={i.key} aria-pressed={issue===i.key} onClick={()=>setIssue(i.key)}>{i.key} · {i.summary}</button>)}</div>
-      <button className="primary" disabled={!issue}>{data?.boards.some(b=>b.issueKey===issue)?'Open existing review':'Continue to import'}</button></form>}
-    <input aria-label="Search hardware reviews" placeholder="Search boards or Jira issues" value={query} onChange={e=>setQuery(e.target.value)}/>
-    {!data ? <p>Reading project reviews…</p> : data.boards.length===0 ? <p>Select New comparison and choose a Jira issue to import hardware or use sample boards.</p> :
+      <button className="primary" disabled={!issue}>{data?.boards.some(b=>b.issueKey===issue)?'Open board':'Choose files'}</button></form>}
+    <input aria-label="Search boards" placeholder="Search boards or Jira issues" value={query} onChange={e=>setQuery(e.target.value)}/>
+    {!data ? <p>Loading boards…</p> : data.boards.length===0 ? <p>Add a board from a Jira issue to get started.</p> :
       data.boards.filter(b=>(b.name+' '+b.issueKey+' '+b.summary).toLowerCase().includes(query.toLowerCase())).map(b=>
       <button className="review-row" key={b.issueKey} onClick={()=>{setAdding(false);setSelected(b.issueKey);}}>
         <img src="./icon.svg" alt=""/><span><strong>{friendlyName(b.name)}</strong>
@@ -243,7 +235,7 @@ function IssueCard({issueKey}) {
   const [info,setInfo] = useState(null), [error,setError]=useState('');
   useEffect(()=>{let active=true;call('issue-card',{issueKey}).then(r=>{if(active)setInfo(r)}).catch(e=>{if(active)setError(e.message)});return ()=>{active=false};},[issueKey]);
   const open=async(importing)=>{try{await new Modal({resource:'main',size:'xlarge',context:{workspace:true,importing,boardKey:info?.boardKey || issueKey},onClose:()=>call('issue-card',{issueKey}).then(setInfo).catch(e=>setError(e.message))}).open()}catch(e){setError(e.message)}};
-  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open board workspace' : 'Import hardware'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}</section>;
+  return <section className="issue-card"><strong>{info?.name || issueKey}</strong><p role="status">{error || (info ? info.message : 'Reading hardware context…')}</p><button className="primary" onClick={()=>open(!info?.name)}>{info?.name ? 'Open PCB viewer' : 'Add files'}</button> {info?.choices?.length>0 && <select aria-label="Associated board" value={info.boardKey || ''} onChange={e=>setInfo({...info,boardKey:e.target.value,name:e.target.value})}><option value="">Select board</option>{info.choices.map(k=><option key={k}>{k}</option>)}</select>}</section>;
 }
 function App() {
   useEffect(()=>{view.theme?.enable().catch(()=>{});},[]);

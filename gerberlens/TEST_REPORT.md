@@ -64,3 +64,8 @@ Final development deployment 4.9.0 (source commit 80e7722) succeeded with clean 
 - `npm test`: 45 passed, 0 failed, including failed comment write, duplicate retries, resolve/reopen, editable task content and fields, partial association failure recovery, and updated Jira status retrieval. Jira/Forge transport is mocked.
 - `npm run build`: passed. `forge lint`: 0 errors, 0 warnings, 1 approval (`MAJOR_VERSION_RULE`, Jira user-read scope added). A development scope upgrade is required before live verification; no live deployment performed.
 - Final local browser smoke passed, including blank-comment disabled state, simulated failed persistence retaining the draft, successful retry, editable task title, disabled concurrent refresh, and ordered comparison switch.
+
+## Viewer-first UI verification
+- 46/46 Node tests passed, including read-only source preview, standalone revision opening, previous identity, upload and Jira/Forge mocked integration regressions.
+- Local compiled UI browser checks passed in light/dark at 1400, 850 and 600 px for the board list and all five workspace tabs. Verified keyboard tabs, accessible controls, predictable collapse, no horizontal overflow, zero selection-induced requests, stable camera, single-file and pair imports, selection validation, prior comment/task workflows and CSP. Final screenshots: `evidence/viewer-first-validated-20261221/` (local, untracked).
+- Vite build passed. Forge lint reports 0 errors, 0 warnings, 1 major-version approval due to the previously added Jira user-read scope. Real hosted Jira/Rovo sidebar remains unverified; local narrowed content-width tests simulate the host layout. No live deployment in this phase.

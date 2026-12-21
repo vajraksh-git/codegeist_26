@@ -1,12 +1,12 @@
 ---
 name: gerberlens-eco-review
-description: Use the GerberLens MCP tools to inspect PCB revisions attached to a Jira ECO, identify firmware pin changes, and trace component-specific follow-up work from an IDE.
+description: Use the GerberLens MCP tools to inspect PCB revisions attached to a Jira issue, identify firmware pin changes, and trace component-specific follow-up work from an IDE.
 license: MIT
 ---
 
-# GerberLens ECO review
+# GerberLens PCB Viewer
 
-Use the user's Jira ECO key and project. The app's remote HTTP endpoint is `https://mcp.atlassian.com/forge/26582501-c50d-4ca5-8c47-3b5b9bcd4811`. An Atlassian admin enables the desired tools for the installed app under **Connected apps**. Authenticate the client with Atlassian OAuth and select that site. Tool discovery may group the actions under the app tag `pcblens`. [Atlassian setup](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/)
+Use the user's Jira issue key and project. The app's remote HTTP endpoint is `https://mcp.atlassian.com/forge/26582501-c50d-4ca5-8c47-3b5b9bcd4811`. An Atlassian admin enables the desired tools for the installed app under **Connected apps**. Authenticate the client with Atlassian OAuth and select that site. Tool discovery may group the actions under the app tag `pcblens`. [Atlassian setup](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/)
 
 In Cursor, add the endpoint as a remote MCP server. For Claude Code or Codex CLI, use the corresponding connection command.
 
@@ -29,7 +29,7 @@ codex mcp login gerberlens
 
 For a firmware review, quote the changed component, pad number and both net names. If the user asks about a local driver, inspect its pin mapping before claiming a code change is necessary. Distinguish a board net name from a verified MCU GPIO assignment. For procurement, quote the BOM value or footprint. For mechanical review, give the displacement in mm or the outline evidence. Directions run from the exact baseline to candidate, in the supplied order.
 
-A review can use versioned Confluence release attachments, Jira attachments, or both. Reuse the Jira ECO key for every tool. A caller needs access to the selected source pages as well as the issue. A single KiCad attachment supports summary and health. `TWO_REVISIONS_REQUIRED` means a comparison needs another board and an explicit revision selection. Gerber or Excellon artwork supports dimensions and layers. BOM and component-targeted actions require a KiCad board. `NO_HARDWARE`, `SOURCE_UNAVAILABLE` and `IMPORT_REQUIRED` explain which input to restore or select in the issue panel. Use the returned error message when site permissions prevent access.
+A review can use versioned Confluence release attachments, Jira attachments, or both. Reuse the Jira issue key for every tool. A caller needs access to the selected source pages as well as the issue. A single KiCad attachment supports summary and health. `TWO_REVISIONS_REQUIRED` means a comparison needs another board and an explicit revision selection. Gerber or Excellon artwork supports dimensions and layers. BOM and component-targeted actions require a KiCad board. `NO_HARDWARE`, `SOURCE_UNAVAILABLE` and `IMPORT_REQUIRED` explain which input to restore or select in the issue panel. Use the returned error message when site permissions prevent access.
 
 ## Record a requested follow-up
 

@@ -477,7 +477,7 @@ define('link-review-work', (issue,client,input)=>editReview(issue,client,async()
   const {boards}=await current(issue,client);
   const ref=String(input.componentRef || '');
   const changes=differences(boards).filter(c=>c.ref===ref);
-  if(!changes.length) component(boards,ref);
+  if(!changes.length&&ref!=='BOARD') component(boards,ref);
   const target=await issueInfo(client,input.targetKey);
   if(target.id===issue.id) throw Error('Choose a different Jira issue.');
   await requirePermission(client,issue.key,['LINK_ISSUES']);
@@ -550,6 +550,20 @@ define('live', async (issue,client,input) => {
   return {comparison:identity,health:scoped.health,pins,reviewTasks:scoped.tasks,generalJiraWork:scoped.general,parent:{key:issue.key,summary:issue.fields.summary,status:issue.fields.status?.name},files:filesFor(issue)};
 });
 define('listConfluenceHardwareSources', listSources);
+// Preview selected Jira/Confluence bytes without changing the active board or review history.
+define('preview-selection', async(issue,client,input)=>{
+  const meta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
+  const library=[...(meta?.library||[])];
+  if(input.pageId){const {files}=await pageHardware(client,String(input.pageId));library.push(...files);}
+  const selection=input.selection||{};
+  const selected=new Set(selectionIds(selection));
+  const scoped=[...new Map(library.filter(f=>selected.has(f.id)).map(f=>[f.id,f])).values()];
+  if(!(await sourcesVisible(issue,selection,scoped,client)))throw Error('A selected file is no longer accessible.');
+  const result=await importAttachments(client,[...filesFor(issue),...scoped],selection);
+  const ids=sourceIds(result.sources);
+  if(ids.a&&ids.a===ids.b)throw Error('Choose different revision content for comparison.');
+  return {files:Object.entries(result.boards).map(([slot,board])=>({slot,name:board.name,format:board.format,components:board.components.length,layers:board.layers?.length||0,widthMm:Math.round((board.bounds[2]-board.bounds[0])*10)/10,heightMm:Math.round((board.bounds[3]-board.bounds[1])*10)/10})),changes:differences(result.boards).length};
+});
 
 // Serialize revision edits on an ECO so independent uploads merge against the committed selection.
 async function editReview(issue, client, operation) {
@@ -569,7 +583,8 @@ async function editReview(issue, client, operation) {
 }
 function appendUpload(current, input) {
   const next = { ...current, art: [...new Set([current.art || [], input.art || []].flat())] };
-  if (input.b) {
+  if(input.singleView===true&&input.a&&!input.b){next.a=input.a;delete next.b;}
+  else if (input.b) {
     next.a = input.a;
     next.b = input.b;
   } else if (input.a && ![next.a, next.b].includes(input.a)) {
