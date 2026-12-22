@@ -5,7 +5,8 @@ import { zipSync } from 'fflate';
 import { parseFile, MAX_FILE } from '../src/pcb/import.mjs';
 import { layerKind } from '../src/pcb/layers.mjs';
 import { availableLayers, artworkKind, isVisible } from '../static/frontend/src/viewer-layers.mjs';
-import { cameraFor, toScreen, toWorld, zoomAt, measurement, displayLength } from '../static/frontend/src/viewer-geometry.mjs';
+import { cameraFor, toScreen, toWorld, zoomAt, measurement, displayLength, alignDrills, transformPoint } from '../static/frontend/src/viewer-geometry.mjs';
+import { drillCenters, snapPoint } from '../static/frontend/src/pcb-geometry.mjs';
 import { bomCsv } from '../static/frontend/src/viewer-export.mjs';
 import { parseElectricalValue, valuesEquivalent, searchBoard } from '../static/frontend/src/value-search.mjs';
 
@@ -33,6 +34,7 @@ test('X2 attributes override filenames; individual files, inch copper and drill 
   const boards=await Promise.all(names.map(async name=>[name,await fixture(name)]));
   const board=await parseFile('fabrication.zip',zipSync(Object.fromEntries(boards)));
   assert.deepEqual(board.layers.map(l=>l.layer),['Edge.Cuts','F.Cu','B.Cu','F.Mask','PTH','NPTH']);
+  assert.ok(board.layers.every(layer=>layer.sourceName==='fabrication.zip'));
   assert.deepEqual(board.components,[]);
   const [outline,top,bottom,mask,pth,npth]=board.layers;
   close(outline.bounds[2]-outline.bounds[0],40.1);
@@ -123,4 +125,26 @@ test('unified board search normalizes electrical values, categorizes matches and
   const gerber = searchBoard({ format: 'gerber', layers: [] }, 'U1');
   assert.equal(gerber.gerberOnly, true);
   assert.match(gerber.message, /unavailable for Gerber-only/);
+});
+
+test('rotated and mirrored cameras round-trip, drill alignment is a rigid transform, and bounds include translated geometry', () => {
+  const size={width:620,height:450},pan={x:13,y:-7,zoom:1.2};
+  for(const bottom of [false,true]) for(const rotation of [90,180,270,31]) {
+    const camera=cameraFor([0,0,40,20],size,pan,bottom,rotation);
+    const point=[12.4,6.8];
+    toWorld(camera,toScreen(camera,point)).forEach((value,i)=>close(value,point[i]));
+  }
+  const older=[[1,2],[4,2]],newer=[[8,9],[8,12]];
+  const fit=alignDrills(older,newer);
+  close(fit.residual,0);
+  older.forEach((point,i)=>transformPoint(point,fit.alignment).forEach((value,j)=>close(value,newer[i][j])));
+  assert.throws(()=>alignDrills([[1,1],[1,1]],newer),/distinct/);
+});
+test('verified drill centers and snapping use normalized source coordinates', async()=>{
+  const board=await parseFile('board-PTH.drl',await fixture('board-PTH.drl'));
+  const holes=drillCenters(board);
+  assert.ok(holes.length>=2);
+  close(holes[0].point[0],5);close(holes[0].point[1],-5);
+  assert.equal(snapPoint([5.03,-5.02],holes,.1),holes[0]);
+  assert.equal(snapPoint([100,100],holes,.1),null);
 });

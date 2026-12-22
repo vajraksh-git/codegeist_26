@@ -101,7 +101,7 @@ export async function parseFile(name, bytes) {
   if (entries.reduce((total, [, data]) => total + data.length, 0) > MAX_FILE)
     throw Error('Extracted fabrication data exceeds 12 MiB.');
   const layers = [];
-  for (const [filename, data] of entries) layers.push(await parseLayer(filename, data));
+  for (const [filename, data] of entries) layers.push({ ...await parseLayer(filename, data), sourceName: name });
   return {
     name,
     format: 'gerber',

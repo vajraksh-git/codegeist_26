@@ -101,12 +101,12 @@ export function drawGerber(ctx, layer, color) {
   g.fillStyle = color;
   g.lineCap = 'round';
   g.lineJoin = 'round';
-  const padColor = /\.Cu$/.test(layer.layer) ? '#f2c94c' : color;
+  const padColor = color;
   const tools = new Map();
   let offsets = [[0, 0]];
   for (const cmd of layer.commands) {
     if (cmd.type === 'shape') {
-      tools.set(cmd.tool, flashShape(cmd.shape, Math.abs(g.getTransform().a), padColor));
+      tools.set(cmd.tool, flashShape(cmd.shape, Math.hypot(g.getTransform().a,g.getTransform().b), padColor));
       continue;
     }
     if (cmd.type === 'repeat') {

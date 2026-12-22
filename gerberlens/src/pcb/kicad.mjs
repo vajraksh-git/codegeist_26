@@ -186,6 +186,7 @@ export function parseKiCad(source, name) {
           pin: p[1],
           padType: p[2],
           shape: p[3],
+          ...(p[3] === 'roundrect' && child(p,'roundrect_rratio') ? {roundrectRatio:number(value(p,'roundrect_rratio'))} : {}),
           x: px,
           y: py,
           w,

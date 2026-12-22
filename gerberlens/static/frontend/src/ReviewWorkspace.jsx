@@ -1,8 +1,9 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { events, router, rovo, NavigationTarget } from '@forge/bridge';
 import { jiraPath } from '../../../src/navigation.mjs';
-import { availableLayers } from './viewer-layers.mjs';
-import { displayLength } from './viewer-geometry.mjs';
+import { availableLayers, artworkId, artworkName } from './viewer-layers.mjs';
+import { displayLength, identityAlignment, transformPoint, transformedBounds, unionBounds } from './viewer-geometry.mjs';
+import { hasLayerGeometry } from './pcb-geometry.mjs';
 import { componentCategory } from './component-category.mjs';
 import { searchBoard } from './value-search.mjs';
 import { uploadHardware } from './upload';
@@ -11,13 +12,14 @@ import { WorkspaceFrame, WorkspaceNavigation } from './WorkspaceFrame';
 import { ViewerInspector, ComparisonInspector, BomInspector } from './WorkspacePanels';
 
 const Board = lazy(() => import('./Board'));
+const GeometryControls=lazy(()=>import('./GeometryControls'));
 const LayerPanel = lazy(() => import('./LayerPanel'));
 const ImportDrawer = lazy(() => import('./ImportDrawer'));
 const emptyList = Object.freeze([]);
 const emptyMap = Object.freeze({});
 
 const PREFS_KEY = 'gerberlens.viewerPrefs.v1';
-const defaultPrefs = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {} };
+const defaultPrefs = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {}, appearance: {} };
 function loadViewerPreferences() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
@@ -31,6 +33,7 @@ function loadViewerPreferences() {
       units: parsed.units === 'in' ? 'in' : 'mm',
       annotations: typeof parsed.annotations === 'boolean' ? parsed.annotations : true,
       corrections: parsed.corrections && typeof parsed.corrections === 'object' ? parsed.corrections : {},
+      appearance: parsed.appearance && typeof parsed.appearance === 'object' ? parsed.appearance : {},
     };
   } catch {
     return { ...defaultPrefs };
@@ -161,15 +164,19 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   const [bottom,setBottom]=useState(viewerPreferences.bottom),[units,setUnits]=useState(viewerPreferences.units),[annotations,setAnnotations]=useState(viewerPreferences.annotations),[net,setNet]=useState(''),[corrections,setCorrections]=useState(viewerPreferences.corrections);
   const [artworkVisibility,setArtworkVisibility]=useState(viewerPreferences.artworkVisibility);
   const [layersOpen,setLayersOpen]=useState(false);
-  useEffect(()=>{const next={layers,artworkVisibility,bottom,units,annotations,corrections};Object.assign(viewerPreferences,next);saveViewerPreferences(next);},[layers,artworkVisibility,bottom,units,annotations,corrections]);
+  const [appearance,setAppearance]=useState(viewerPreferences.appearance);
+  const [alignment,setAlignment]=useState(identityAlignment),[geometryLayer,setGeometryLayer]=useState(''),[xorResult,setXorResult]=useState(null);
+  const [gerberPair,setGerberPair]=useState(['','']),[gerberMode,setGerberMode]=useState('overlay'),[selectedPin,setSelectedPin]=useState('');
+  const [compareGerber,setCompareGerber]=useState(false);
+  useEffect(()=>{const next={layers,artworkVisibility,bottom,units,annotations,corrections,appearance};Object.assign(viewerPreferences,next);saveViewerPreferences(next);},[layers,artworkVisibility,bottom,units,annotations,corrections,appearance]);
   const lock=useRef(false), epoch=useRef(0), mounted=useRef(true);
   const identity=data?.boardId?{boardId:data.boardId,a:data.ids?.a||null,b:data.ids?.b||null,...(!data.ids?.a&&!data.ids?.b&&data.ids?.art?{art:data.ids.art}:{})}:undefined;
   const boards=data?.boards || emptyMap, changeSet=data?.diff || emptyList;
-  const actualMode=['overlay','split'].includes(mode) && !(boards.a&&boards.b)?(boards.b?'b':boards.a?'a':'art'):mode;
+  const actualMode=['overlay','split','xor'].includes(mode) && !(boards.a&&boards.b)?(boards.b?'b':boards.a?'a':'art'):mode;
   const semantic=boards.b||boards.a;
   const artworkAvailable=boards.art && (!semantic || (data.fabrication?.boardId===data.boardId && data.fabrication?.artifact===data.ids.art && data.ids?.[fabricationRevision]===data.fabrication?.revision));
   const split=actualMode==='split';
-  const board=actualMode==='overlay'||split?boards.b:boards[actualMode];
+  const board=actualMode==='overlay'||actualMode==='xor'||split?boards.b:boards[actualMode];
   const artifactKey=JSON.stringify(data?.ids?.art || null);
   const layerOverrides=corrections[artifactKey]||emptyMap;
   const layerToggles=actualMode==='art'?(artworkVisibility[artifactKey]||emptyMap):layers;
@@ -177,8 +184,29 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     if(actualMode==='art')setArtworkVisibility(prev=>({...prev,[artifactKey]:update(prev[artifactKey]||{})}));
     else setLayers(update);
   };
-  const layerEntries=availableLayers(board,actualMode==='overlay'||split?boards.a:null,layerOverrides);
+  const layerEntries=availableLayers(board,actualMode==='overlay'||actualMode==='xor'||split?boards.a:null,layerOverrides);
   const cameraBounds=useMemo(()=>board?.format==='kicad'&&boards.a&&boards.b?boards.a.bounds.map((n,i)=>i<2?Math.min(n,boards.b.bounds[i]):Math.max(n,boards.b.bounds[i])):board?.bounds,[board,boards.a,boards.b]);
+  const fabricationLayers=boards.art?.layers||emptyList;
+  const gerberSources=useMemo(()=>fabricationLayers.map((layer,index)=>({
+    name:artworkName(layer),format:'gerber',components:[],graphics:[],bounds:layer.bounds,
+    layers:[{...layer,viewerId:artworkId(layer,index)}],warnings:layer.warnings||[]
+  })),[fabricationLayers]);
+  const pairedGerber=actualMode==='art'&&compareGerber&&gerberPair.every(id=>id!=='')&&gerberPair[0]!==gerberPair[1];
+  const compareOlder=pairedGerber?gerberSources[Number(gerberPair[0])]:boards.a;
+  const compareNewer=pairedGerber?gerberSources[Number(gerberPair[1])]:boards.b;
+  const displayMode=pairedGerber?gerberMode:actualMode;
+  const isXor=displayMode==='xor';
+  const displayBoard=pairedGerber?(displayMode==='a'?compareOlder:compareNewer):board;
+  const displayOld=displayMode==='overlay'?compareOlder:null;
+  const displaySplit=displayMode==='split'?compareOlder:null;
+  const compareBounds=useMemo(()=>((compareOlder&&compareNewer&&actualMode!=='art')||pairedGerber)?
+    unionBounds(transformedBounds(compareOlder.bounds,alignment),compareNewer.bounds):cameraBounds,
+    [compareOlder,compareNewer,actualMode,pairedGerber,alignment,cameraBounds]);
+  const geometryLayers=useMemo(()=>pairedGerber?[{id:'pair',label:compareOlder.name+' / '+compareNewer.name,older:compareOlder.layers[0],newer:compareNewer.layers[0]}]:
+    compareOlder&&compareNewer?availableLayers(compareNewer,compareOlder).filter(layer=>hasLayerGeometry(compareNewer,layer.kind)||hasLayerGeometry(compareOlder,layer.kind)).map(layer=>({id:layer.id,label:layer.label,older:layer.kind,newer:layer.kind})):[],
+    [compareOlder,compareNewer,pairedGerber]);
+  const layerAppearance=actualMode==='art'?(appearance[artifactKey]||emptyMap):(appearance.pcb||emptyMap);
+  const updateAppearance=update=>setAppearance(previous=>{const key=actualMode==='art'?artifactKey:'pcb';return {...previous,[key]:update(previous[key]||{})};});
   const correctLayer=(id,kind)=>setCorrections(prev=>({...prev,[artifactKey]:{...prev[artifactKey],[id]:kind}}));
   const inspectionBoard=split&&inspectBaseline?boards.a:board;
   const searchResults=useMemo(()=>searchBoard(inspectionBoard,boardQuery),[inspectionBoard,boardQuery]);
@@ -201,7 +229,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   const legacyPins=live?.legacyPins||data?.legacyPins||emptyList;
   const matchingWork=work.filter(w=>w.refs?.includes(selected));
   function accept(result) {
-    setData(result);setLive(null);
+    setData(result);setLive(null);setAlignment(identityAlignment);setGeometryLayer('');setXorResult(null);setGerberPair(['','']);setCompareGerber(false);setSelectedPin('');
     if(result?.geometryKey&&result.boards){cache.delete(issueKey);cache.set(issueKey,{key:result.geometryKey,boards:result.boards,diff:result.diff});
       while(cache.size>2)cache.delete(cache.keys().next().value);}setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);taskSubmitLock.current=false;setRefreshedAt(null);setRefreshError('');
     setMode(result.boards?.a&&result.boards?.b?'overlay':result.boards?.b?'b':result.boards?.a?'a':'art');
@@ -279,7 +307,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
       return result||true;
     } catch(e){if(mounted.current&&generation===epoch.current)setError(e.message);return false;} finally{if(mounted.current)setBusy('');lock.current=false;}
   }
-  function pick(ref,field='',fromBaseline=false) {if(lock.current)return;setInspectBaseline(fromBaseline);setPanelCollapsed(false);setSelected(ref);setSelectedField(field);if(ref!==selected||inspectBaseline!==fromBaseline){setNet('');setNote('');commentRequest.current=null;}}
+  function pick(ref,field='',fromBaseline=false) {if(lock.current)return;setInspectBaseline(fromBaseline);setPanelCollapsed(false);setSelected(ref);setSelectedPin('');setSelectedField(field);if(ref!==selected||inspectBaseline!==fromBaseline){setNet('');setNote('');commentRequest.current=null;}}
   const [rovoEnabled,setRovoEnabled]=useState(false);
   useEffect(()=>{
     let current=true;
@@ -439,10 +467,11 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   const chooseMode=m=>{
     setMode(m);setLocate(null);setNet('');setInspectBaseline(false);
     if(m==='art'||(['a','b'].includes(m)&&selected&&!boards[m]?.components.some(c=>c.ref===selected)))pick('');
-    if(m!=='art')setFabricationRevision(['overlay','split'].includes(m)?'b':m);
+    if(m!=='art')setFabricationRevision(['overlay','split','xor'].includes(m)?'b':m);
   };
   function activateTab(tab){
     setWorkspaceTab(tab);setPanelCollapsed(false);
+    if(tab==='Manufacturing'||activeTab==='Manufacturing'){setAlignment(identityAlignment);setXorResult(null);setGeometryLayer('');}
     if(tab==='Changes'&&comparable)chooseMode('overlay');
     else if(tab==='Manufacturing'){chooseMode('art');setLayersOpen(true);}
     else if(tab==='Viewer'||tab==='Components')chooseMode(boards.b?'b':boards.a?'a':'art');
@@ -450,14 +479,14 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   const refreshButton=data?.boards?<button className="refresh-btn" disabled={!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button>:null;
   const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected,baseline:split&&inspectBaseline})} disabled={!board?.components.some(c=>c.ref===selected)&&!((actualMode==='overlay'||split)&&boards.a?.components.some(c=>c.ref===selected))}>Locate</button></div>
             {selectedChanges.filter(c=>!selectedField||c.field===selectedField).map(c=><p key={c.field}><b>{titleFor(c)}</b> · {c.before} → {c.after}</p>)}
-            {component&&<details><summary>Part details</summary><p>{component.footprint} · {displayLength(component.x,units)}, {displayLength(component.y,units)} {units} · {component.rotation}° · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i}>Pin {p.pin} · {p.net?<button className="ticket" aria-pressed={net===p.net} onClick={()=>setNet(net===p.net?'':p.net)}>{p.net}</button>:'Unconnected'}</p>)}</div></details>}
+            {component&&<details open={selectedPin?true:undefined}><summary>Part details</summary><p>{component.footprint} · {displayLength(component.x,units)}, {displayLength(component.y,units)} {units} · {component.rotation}° · {component.layer}</p><div className="pad-list">{component.pads.map((p,i)=><p key={i} className={selectedPin===p.pin?'selected-pad':''}><button type="button" aria-pressed={selectedPin===p.pin} onClick={()=>{setSelectedPin(p.pin);setNet(p.net||'');setLocate({point:(actualMode==='a'||split&&inspectBaseline)?transformPoint([p.x,p.y],alignment):[p.x,p.y]});}}>Pin {p.pin||'—'}</button> · Pad {p.shape} {p.w} × {p.h} mm · X {displayLength(p.x,units)}, Y {displayLength(p.y,units)} {units} {p.drill>0&&' · Drill '+p.drill+' mm'} · {p.net?<button className="ticket" aria-pressed={net===p.net} onClick={()=>setNet(net===p.net?'':p.net)}>{p.net}</button>:'Unconnected'}</p>)}</div></details>}
             <details><summary>Jira tasks ({matchingWork.length})</summary><div className="section-head">{refreshButton}{refreshedAt&&<small className="refresh-time">Updated {refreshedAt.toLocaleTimeString()}</small>}</div><LinkedWork items={matchingWork}/></details>
             <details><summary>Comments ({comments.filter(p=>p.componentRef===selected&&!p.resolved).length} open / {comments.filter(p=>p.componentRef===selected).length} total)</summary>{comments.filter(p=>p.componentRef===selected).map(commentCard)}{composer}</details>
           </section>) : null;
   const loaded=!!data?.boards;
   const empty=!data?false:!data.boards;
   const inlineImportError=error&&empty;
-  const clearSelection=()=>{setSelected('');setSelectedField('');setNet('');setLocate(null);};
+  const clearSelection=()=>{setSelectedPin('');setSelected('');setSelectedField('');setNet('');setLocate(null);};
   const activeChangeIndex=changes.findIndex(c=>c.ref===selected&&c.field===selectedField);
   const stepChange=delta=>{
     if(!changes.length)return;
@@ -485,10 +514,14 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
       {!identity&&semantic&&<p>Save these versions before adding comments or Jira tasks. <button onClick={async()=>{try{await call('register-revisions',{issueKey});await load()}catch(e){setError(e.message)}}}>Save versions</button></p>}
       <WorkspaceFrame collapsed={panelCollapsed}>
         <section className="viewer">
-          <div className="section-head"><div className="view-strip" aria-label="Board views">{[['a',comparable?'Older':'Open PCB'],['b',comparable?'Newer':'Open PCB'],['overlay','Overlay'],['split','Side by side']].filter(([m])=>activeTab==='Manufacturing'?false:['overlay','split'].includes(m)?activeTab==='Changes'&&comparable:comparable&&boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
+          <div className="section-head"><div className="view-strip" aria-label="Board views">{[['a',comparable?'Older':'Open PCB'],['b',comparable?'Newer':'Open PCB'],['overlay','Overlay'],['split','Side by side'],['xor','XOR']].filter(([m])=>activeTab==='Manufacturing'?false:['overlay','split','xor'].includes(m)?activeTab==='Changes'&&comparable:comparable&&boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
+          {activeTab==='Manufacturing'&&fabricationLayers.length>=2&&<div className="view-strip">
+            <button aria-pressed={compareGerber} onClick={()=>{setCompareGerber(v=>!v);setAlignment(identityAlignment);setXorResult(null);setGeometryLayer('');}}>Compare Gerber layers</button>
+            {pairedGerber&&[['a','Older'],['b','Newer'],['overlay','Overlay'],['split','Side by side'],['xor','XOR']].map(([id,label])=><button key={id} aria-pressed={gerberMode===id} onClick={()=>setGerberMode(id)}>{label}</button>)}
+          </div>}
           {activeTab==='Changes'&&comparable&&actualMode!=='art'&&<p className="comparison-sources"><strong>Older</strong> {boards.a.name} <span>→</span> <strong>Newer</strong> {boards.b.name}</p>}
-          {board?<Suspense fallback={<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>}><Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} cameraBounds={cameraBounds} old={actualMode==='overlay'?boards.a:null} sideBySide={split?boards.a:null} baselinePins={baselinePins} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?emptyList:pins} layersOpen={layersOpen} onToggleLayers={()=>{setLayersOpen(v=>!v);setPanelCollapsed(false)}} onClearSelection={clearSelection} onSelect={(ref,baseline)=>pick(ref,'',baseline)}/></Suspense>:<p className="empty-stage">No fabrication files associated with this version.</p>}
-          <div className="viewer-footer">{net&&<span>Highlighted net: {net} <button onClick={()=>setNet('')}>Clear net</button></span>}{(actualMode==='overlay'||split)&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span></>}
+          {board?<Suspense fallback={<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>}><Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={displayBoard} cameraBounds={compareBounds} old={displayOld} sideBySide={displaySplit} alignment={alignment} sourceAlignment={displayMode==='a'?alignment:null} appearance={layerAppearance} xorActive={isXor} xorResult={isXor?xorResult:null} baselinePins={baselinePins} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?emptyList:pins} layersOpen={layersOpen} onToggleLayers={()=>{setLayersOpen(v=>!v);setPanelCollapsed(false)}} onClearSelection={clearSelection} onSelect={(ref,baseline,pin)=>{pick(ref,'',baseline);setSelectedPin(pin||'');}}/></Suspense>:<p className="empty-stage">No fabrication files associated with this version.</p>}
+          <div className="viewer-footer">{displayMode==='overlay'&&<span className="xor-older">Older artwork tint</span>}{net&&<span>Highlighted net: {net} <button onClick={()=>setNet('')}>Clear net</button></span>}{(actualMode==='overlay'||split)&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span></>}
 
           </div>
 
@@ -497,8 +530,20 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
           {board?.format==='kicad'&&<label className="inspector-option"><input type="checkbox" checked={annotations} onChange={e=>setAnnotations(e.target.checked)}/>Comments on canvas</label>}
           {(actualMode==='overlay'||split)&&<label className="inspector-option"><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Show changes only</label>}
           {layersOpen&&<section className="layer-inspector"><details open={layersOpen} onToggle={e=>setLayersOpen(e.currentTarget.open)}><summary>Layers and fabrication</summary>
-              <Suspense fallback={<p>Loading layers…</p>}><LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer}/></Suspense>
+              <Suspense fallback={<p>Loading layers…</p>}><LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer} appearance={layerAppearance} onAppearance={updateAppearance}/></Suspense>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details></section>}
+          {activeTab==='Manufacturing'&&compareGerber&&<section className="geometry-tools">
+            {pairedGerber&&compareOlder.layers[0].layer!==compareNewer.layers[0].layer&&<p className="muted">Selected files have different detected layer types.</p>}
+            {gerberPair.map((value,index)=><label key={index}>{index===0?'Older layer':'Newer layer'}
+              <select aria-label={index===0?'Older layer':'Newer layer'} value={value} onChange={event=>{setGerberPair(previous=>previous.map((id,i)=>i===index?event.target.value:id));setAlignment(identityAlignment);setXorResult(null);}}>
+                <option value="">Select registered layer</option>{fabricationLayers.map((layer,i)=><option key={i} value={i}>{artworkName(layer)} · {layer.layer}</option>)}
+              </select>
+            </label>)}
+          </section>}
+          {((activeTab==='Changes'&&comparable)||pairedGerber)&&compareOlder&&compareNewer&&
+            <Suspense fallback={<p>Loading geometry tools…</p>}><GeometryControls older={compareOlder} newer={compareNewer}
+              layers={geometryLayers} layer={geometryLayer} onLayer={setGeometryLayer} alignment={alignment} onAlignment={setAlignment}
+              enabled={isXor} onResult={setXorResult} onFocus={setLocate} drillChoices={pairedGerber?gerberSources:undefined}/></Suspense>}
           {(activeTab==='Viewer'||activeTab==='Manufacturing')&&<ViewerInspector search={boardSearchBar} results={viewerSearchList} details={selectedDetails} query={boardQuery} manufacturing={activeTab==='Manufacturing'} artworkMatched={!!artworkAvailable}/>}
           {activeTab==='Changes'&&<ComparisonInspector search={boardSearchBar} details={selectedDetails}
             changes={changes} changeCount={changeSet.length} activeIndex={activeChangeIndex} selected={selected} selectedField={selectedField}

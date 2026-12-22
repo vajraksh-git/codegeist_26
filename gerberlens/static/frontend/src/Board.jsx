@@ -1,12 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { componentCategory } from './component-category.mjs';
 import { drawGerber } from './gerber';
-import { artworkId, artworkKind, drillLayer, isCopper, isVisible as visible, layerColor, layerGroup } from './viewer-layers.mjs';
-import { cameraFor, toWorld, toScreen, zoomAt, sourcePoint, measurement, displayLength } from './viewer-geometry.mjs';
+import { artworkId, artworkKind, availableLayers, isVisible as visible, orderedLayers, layerAppearance } from './viewer-layers.mjs';
+import { cameraFor, toWorld, toScreen, zoomAt, sourcePoint, measurement, displayLength, transformPoint, identityAlignment } from './viewer-geometry.mjs';
+import { paintKiCadLayer, snapCandidates, snapPoint } from './pcb-geometry.mjs';
 import { downloadBlob } from './viewer-export.mjs';
 const maskColors = { Green: '#14532d' };
 const diffColors = { added: '#22c55e', modified: '#f59e0b', moved: '#38bdf8', removed: '#ef4444' };
-const fabricationOrder = ['Copper', 'Solder mask', 'Paste', 'Silkscreen', 'Outline', 'Drill', 'Other artwork'];
 const Icon = ({ path }) => (
   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {path}
@@ -21,9 +21,6 @@ const icons = {
   save: <><path d="M8 2v8M5 7l3 3 3-3" /><path d="M2.5 11.5v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.5" /></>,
   fit: <path d="M2.5 5.5V3a.5.5 0 0 1 .5-.5h2.5M10.5 2.5H13a.5.5 0 0 1 .5.5v2.5M13.5 10.5V13a.5.5 0 0 1-.5.5h-2.5M5.5 13.5H3a.5.5 0 0 1-.5-.5v-2.5" />,
 };
-function copperVisible(layers, toggles, copperLayers = ['F.Cu', 'B.Cu']) {
-  return layers.some(layer => layer === '*.Cu' ? copperLayers.some(c => visible(c, toggles)) : isCopper(layer) && visible(layer, toggles));
-}
 function uprightText(ctx, text, x, y, bottom) {
   ctx.save(); ctx.translate(x, y); if (bottom) ctx.scale(-1, 1); ctx.fillText(text, 0, 0); ctx.restore();
 }
@@ -87,29 +84,24 @@ function substrate(ctx, b, mask) {
   contours.set(b, path);
   if (closed) ctx.fill(path, 'evenodd');
 }
-function artwork(ctx, b, toggles, scale, net) {
-  for (const g of b.graphics) {
-    const show = g.layer === '*.Cu' ? copperVisible(g.layers || ['F.Cu','B.Cu'], toggles, b.copperLayers) : visible(g.layer,toggles);
-    const drill = g.drill > 0 && visible('PTH',toggles);
-    if (!show && !drill) continue;
-    ctx.strokeStyle = ctx.fillStyle = net && g.net === net && isCopper(g.layer) ? '#fff18a' : layerColor(g.layer);
-    ctx.lineWidth = Math.max(g.layer === 'Edge.Cuts' ? 1.3 / scale : 0.07, g.width);
-    if (g.points.length === 1) {
-      ctx.beginPath();
-      ctx.arc(...g.points[0], g.width / 2, 0, 2 * Math.PI);
-      if (show) ctx.fill();
-      if (drill) {
-        ctx.beginPath();
-        ctx.fillStyle = '#0d1117';
-        ctx.arc(...g.points[0], g.drill / 2, 0, Math.PI * 2);
-        ctx.fill(); ctx.strokeStyle=layerColor('PTH'); ctx.lineWidth=1/scale; ctx.stroke();
-      }
-    } else {
-      stroke(ctx, g.points);
-      if (g.fill) ctx.fill();
-      else ctx.stroke();
-    }
+function artwork(ctx,board,props,scale,opacity=1) {
+  const layers=orderedLayers(availableLayers(board,null,props.layerOverrides),props.appearance);
+  for(const layer of layers) {
+    if(!visible(layer.id,props.toggles)) continue;
+    const style=layerAppearance(layer,props.appearance);
+    if(opacity<1)style.color='#f46167';
+    ctx.save();
+    ctx.globalAlpha*=style.opacity*opacity;
+    if(board.format==='gerber') {
+      const source=board.layers.find((file,index)=>artworkId(file,index)===layer.id);
+      drawGerber(ctx,source,style.color);
+    } else paintKiCadLayer(ctx,board,layer.kind,style.color,props.net,layer.kind==='Edge.Cuts'?1.3/scale:0);
+    ctx.restore();
   }
+}
+function applyAlignment(ctx,alignment=identityAlignment) {
+  ctx.translate(alignment.x,alignment.y);
+  ctx.rotate(alignment.angle*Math.PI/180);
 }
 function components(ctx, b, toggles, selected, changes, scale, focusChanges, bottom, net) {
   for (const c of b.components) {
@@ -128,33 +120,6 @@ function components(ctx, b, toggles, selected, changes, scale, focusChanges, bot
       ctx.fill();
       ctx.stroke();
     }
-    for (const p of c.pads) {
-      const showPad = p.padType !== 'np_thru_hole' && copperVisible(p.layers, toggles, b.copperLayers);
-      const showDrill = p.drill > 0 && visible(drillLayer(p), toggles);
-      if (!showPad && !showDrill) continue;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate((-p.angle * Math.PI) / 180);
-      ctx.fillStyle = net && p.net === net ? '#fff18a' : '#f2c94c';
-      ctx.beginPath();
-      if (p.shape === 'circle' || p.shape === 'oval') ctx.ellipse(0, 0, p.w / 2, p.h / 2, 0, 0, 2 * Math.PI);
-      else ctx.roundRect(-p.w / 2, -p.h / 2, p.w, p.h, p.shape === 'roundrect' ? Math.min(p.w, p.h) / 5 : 0);
-      if (showPad) ctx.fill();
-      if (showDrill) {
-        ctx.beginPath();
-        ctx.fillStyle = '#0d1117';
-        ctx.ellipse(
-          ...(p.drillOffset || [0, 0]),
-          p.drill / 2,
-          (p.drillHeight || p.drill) / 2,
-          0,
-          0,
-          2 * Math.PI,
-        );
-        ctx.fill(); ctx.strokeStyle=layerColor(drillLayer(p)); ctx.lineWidth=1/scale; ctx.stroke();
-      }
-      ctx.restore();
-    }
     if (visible(c.layer === 'B.Cu' ? 'B.SilkS' : 'F.SilkS', toggles) || hit || diffColor) {
       const fs = Math.min(2, Math.max(1, 10 / scale));
       ctx.font = '600 ' + fs + 'px monospace';
@@ -171,27 +136,34 @@ function draw(ctx, props, t, rect) {
     { width: w, height: h } = rect;
   ctx.clearRect(0, 0, w, h); ctx.fillStyle='#0d1117'; ctx.fillRect(0,0,w,h);
   const [x, y, u, v] = props.cameraBounds || board.bounds;
-  const camera = cameraFor([x,y,u,v],rect,t,props.bottom);
-  const {dx,dy,scale,sx}=camera;
-  ctx.save(); ctx.translate(dx,dy); ctx.scale(sx,scale);
+  const camera = cameraFor([x,y,u,v],rect,t,props.bottom,props.rotation);
+  const {dx,dy,scale,a,b,c,d}=camera;
+  ctx.save(); ctx.transform(a,b,c,d,dx,dy);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const changed = new Map();
   if (old || props.showDifferences) {
     for (const d of diff) if (!changed.has(d.ref) || d.kind === 'moved') changed.set(d.ref, d.kind);
   }
-  if (board.format === 'gerber') {
-    const layers=board.layers.map((layer,index)=>({...layer,id:artworkId(layer,index),layer:artworkKind(layer,index,props.layerOverrides||{})}));
-    layers.sort((a,b)=>fabricationOrder.indexOf(layerGroup(a.layer))-fabricationOrder.indexOf(layerGroup(b.layer)));
-    for(const layer of layers) if(visible(layer.id,toggles)) drawGerber(ctx,layer,layerColor(layer.layer));
-  } else {
-    if(visible('Edge.Cuts',toggles)) substrate(ctx, board, props.mask);
-    ctx.save();
-    if ((old || props.showDifferences) && props.focusChanges) ctx.globalAlpha = 0.32;
-    artwork(ctx, board, toggles, scale, props.net);
+  if(props.xorActive) {
+    const result=props.xorResult;
+    if(result) ctx.drawImage(result.canvas,result.bounds[0],result.bounds[1],result.width/result.scale,result.height/result.scale);
     ctx.restore();
+    return camera;
+  }
+  if(props.sourceAlignment) applyAlignment(ctx,props.sourceAlignment);
+  if(board.format==='kicad'&&visible('Edge.Cuts',toggles)) substrate(ctx,board,props.mask);
+  if(old) {
+    ctx.save();
+    applyAlignment(ctx,props.alignment);
+    artwork(ctx,old,props,scale,.55);
+    ctx.restore();
+  }
+  artwork(ctx,board,props,scale,(old||props.showDifferences)&&props.focusChanges ? .32 : 1);
+  if(board.format==='kicad') {
     if (old) {
       ctx.save();
+      applyAlignment(ctx,props.alignment);
       ctx.strokeStyle = diffColors.moved;
       ctx.lineWidth = 1.5 / scale;
       ctx.setLineDash([3 / scale, 3 / scale]);
@@ -262,7 +234,7 @@ function paintView(ctx, props, pan, viewport, drawOverlay) {
     ctx.save();
     ctx.translate(index * pane.width, 0);
     ctx.beginPath(); ctx.rect(0, 0, pane.width, pane.height); ctx.clip();
-    camera = draw(ctx, { ...props, board: source, showDifferences: true, pins: index === 0 ? baselinePins : props.pins }, pan, pane);
+    camera = draw(ctx, { ...props, board: source, sourceAlignment:index===0?props.alignment:null, showDifferences: true, pins: index === 0 ? baselinePins : props.pins }, pan, pane);
     drawOverlay?.(camera);
     ctx.fillStyle = '#e2e8f0'; ctx.font = '12px sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
@@ -281,10 +253,12 @@ export default function Board(props) {
   const [measuring, setMeasuring] = useState(false), [points, setPoints] = useState([]);
   const [fullscreen, setFullscreen] = useState(false), [maximized, setMaximized] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [rotation,setRotation]=useState(0),[snap,setSnap]=useState(true),[snapLabel,setSnapLabel]=useState('');
   const { bottom, units, sideBySide } = props;
+  const snapPoints=useMemo(()=>snapCandidates(props.board,props.toggles,(l,i)=>visible(artworkId(l,i),props.toggles)).map(h=>({...h,point:transformPoint(h.point,props.sourceAlignment||identityAlignment)})),[props.board,props.toggles,props.sourceAlignment]);
+  const olderPoints=useMemo(()=>snapCandidates(sideBySide||props.old,props.toggles,(l,i)=>visible(artworkId(l,i),props.toggles)).map(h=>({...h,point:transformPoint(h.point,props.alignment)})),[sideBySide,props.old,props.toggles,props.alignment]);
   const paneWidth = size && size.width / (sideBySide ? 2 : 1);
-  const canMeasure = props.board.format !== 'gerber' || props.board.layers.every((layer, index) =>
-    !visible(artworkId(layer, index), props.toggles) || layer.coordinatesVerified !== false);
+  const canMeasure = (!props.xorActive||!!props.xorResult)&&[props.board,sideBySide,props.old].filter(Boolean).every(board=>board.format!=='gerber'||board.layers.every((layer,index)=>!visible(artworkId(layer,index),props.toggles)||layer.coordinatesVerified!==false));
 
   function fit() {
     setHover(null);
@@ -306,14 +280,17 @@ export default function Board(props) {
       frame = requestAnimationFrame(() => setSize({ width: e.contentRect.width, height: e.contentRect.height }));
     });
     observer.observe(canvas.current);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+    const resize=()=>{const rect=canvas.current?.getBoundingClientRect();if(rect)setSize({width:rect.width,height:rect.height});};
+    window.addEventListener('resize',resize);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('resize',resize); };
   }, []);
   useEffect(() => {
     const source = props.focus?.baseline && sideBySide ? sideBySide : props.board;
     const part = source.components.find(c => c.ref === props.focus?.ref) ||
       (sideBySide || props.old)?.components.find(c => c.ref === props.focus?.ref);
-    if (!part || !camera.current || !size) return;
-    const [x, y] = toScreen(camera.current, [part.x, part.y]);
+    if ((!part&&!props.focus?.point) || !camera.current || !size) return;
+    const point=props.focus?.point||((source===sideBySide||props.sourceAlignment||(props.old&&part&&!props.board.components.includes(part)))?transformPoint([part.x,part.y],props.alignment):[part.x,part.y]);
+    const [x, y] = toScreen(camera.current, point);
     setT(prev => ({ ...prev, x: prev.x + paneWidth / 2 - x, y: prev.y + size.height / 2 - y }));
   }, [props.focus]);
   const escState = useRef({});
@@ -338,15 +315,15 @@ export default function Board(props) {
   // Coordinates alone do not trigger artwork redraws unless measuring a live second point.
   const measurementCursor = measuring && points.length === 1 ? cursor : null;
   useEffect(() => {
-    if (!size || !canvas.current) return;
-    const el = canvas.current, dpr = Math.min(window.devicePixelRatio || 1, 3);
+    if (!size || !canvas.current || size.width<1 || size.height<1) return;
+    const el = canvas.current, dpr = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(12000000/(size.width*size.height)));
     const frame = requestAnimationFrame(() => {
       if (el.width !== Math.round(size.width * dpr)) el.width = Math.round(size.width * dpr);
       if (el.height !== Math.round(size.height * dpr)) el.height = Math.round(size.height * dpr);
       const ctx = el.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const end = points[1] || measurementCursor;
-      camera.current = paintView(ctx, { ...props, mask: 'Green' }, t, size, view => {
+      camera.current = paintView(ctx, { ...props, rotation, mask: 'Green' }, t, size, view => {
         if (!points.length || !end) return;
         const a = toScreen(view, points[0]), b = toScreen(view, end);
         ctx.strokeStyle = ctx.fillStyle = '#fff18a';
@@ -361,7 +338,7 @@ export default function Board(props) {
     return () => cancelAnimationFrame(frame);
   }, [props.board, props.old, props.sideBySide, props.cameraBounds, props.bottom,
     props.selected, props.diff, props.focusChanges, props.toggles, props.layerOverrides,
-    props.net, props.pins, props.baselinePins, t, size, points, measurementCursor]);
+    props.net, props.pins, props.baselinePins, props.appearance, props.alignment, props.sourceAlignment, props.xorActive, props.xorResult, rotation, t, size, points, measurementCursor]);
   useEffect(() => {
     const el = canvas.current;
     const wheel = e => {
@@ -380,18 +357,30 @@ export default function Board(props) {
     const r = canvas.current.getBoundingClientRect();
     const x = e.clientX - r.left;
     const baseline = !!sideBySide && x < paneWidth;
-    return { point: toWorld(camera.current, [sideBySide && !baseline ? x - paneWidth : x, e.clientY - r.top]), baseline };
+    let point=toWorld(camera.current, [sideBySide && !baseline ? x - paneWidth : x, e.clientY-r.top]);
+    const hit=measuring&&snap&&canMeasure&&!props.xorActive?snapPoint(point,baseline?olderPoints:[...snapPoints,...(!sideBySide?olderPoints:[])],8/camera.current.scale):null;
+    return {point:hit?.point||point,baseline,snap:hit?.label};
   }
   function componentAt(position) {
-    if (!position || !camera.current) return;
-    const source = position.baseline ? sideBySide : props.board;
-    const [x, y] = position.point, p = 5 / camera.current.scale;
-    const candidates = [...source.components, ...(props.old?.components || []).filter(c =>
-      !source.components.some(b => b.ref === c.ref))].filter(c => {
-      const [a,b,u,v] = extent(c);
-      return x >= a-p && x <= u+p && y >= b-p && y <= v+p;
-    });
-    return candidates.sort((a,b) => Math.hypot(x-a.x,y-a.y) - Math.hypot(x-b.x,y-b.y))[0];
+    if(!position||!camera.current||props.xorActive) return null;
+    const source=position.baseline?sideBySide:props.board;
+    const sourceAlignment=position.baseline?props.alignment:props.sourceAlignment;
+    const records=source.components.map(component=>({component,alignment:sourceAlignment,older:position.baseline}));
+    if(props.old) {
+      const refs=new Set(source.components.map(component=>component.ref));
+      for(const component of props.old.components) if(!refs.has(component.ref)) records.push({component,alignment:props.alignment,older:true});
+    }
+    let best=null, distance=Infinity;
+    const tolerance=5/camera.current.scale;
+    for(const record of records) {
+      const a=record.alignment||identityAlignment;
+      const local=transformPoint([position.point[0]-a.x,position.point[1]-a.y],{angle:-a.angle});
+      const [x,y,u,v]=extent(record.component);
+      if(local[0]<x-tolerance||local[0]>u+tolerance||local[1]<y-tolerance||local[1]>v+tolerance) continue;
+      const next=Math.hypot(local[0]-record.component.x,local[1]-record.component.y);
+      if(next<distance){distance=next;best={...record,local};}
+    }
+    return best;
   }
   function pointerDown(e) {
     if (e.button !== 0 && e.button !== 1) return;
@@ -402,9 +391,10 @@ export default function Board(props) {
   function pointerMove(e) {
     const position = at(e);
     setCursor(position?.point);
+    setSnapLabel(position?.snap||'');
     const d = drag.current;
     if (!d) {
-      setHover(!measuring && e.pointerType !== 'touch' ? componentAt(position)?.ref || null : null);
+      setHover(!measuring && e.pointerType !== 'touch' ? componentAt(position)?.component.ref || null : null);
       return;
     }
     const x = e.clientX-d.x, y = e.clientY-d.y;
@@ -421,8 +411,15 @@ export default function Board(props) {
       if (points.length === 0) setPoints([position.point]);
       else { setPoints([points[0], position.point]); setMeasuring(false); }
     } else {
-      const component = componentAt(position);
-      if (component) props.onSelect(component.ref, position.baseline);
+      const hit=componentAt(position);
+      if(hit) {
+        const {component,local,older}=hit;
+        const pad=component.pads.find(p=>{
+          const [x,y]=transformPoint([local[0]-p.x,local[1]-p.y],{angle:p.angle});
+          return Math.abs(x)<=p.w/2&&Math.abs(y)<=p.h/2;
+        });
+        props.onSelect(component.ref,older,pad?.pin);
+      }
     }
   }
   async function toggleFullscreen() {
@@ -435,32 +432,28 @@ export default function Board(props) {
   }
   function exportPng() {
     try {
-      const source = canvas.current, target = document.createElement('canvas');
-      target.width = source.width; target.height = source.height;
-      const ctx = target.getContext('2d');
-      ctx.setTransform(target.width/size.width, 0, 0, target.height/size.height, 0, 0);
-      paintView(ctx, { ...props, mask: 'Green' }, t, size);
-      target.toBlob(blob => {
-        if (blob) { downloadBlob(blob, props.board.name + '.png'); setExportError(''); }
+      canvas.current.toBlob(blob => {
+        if(blob){downloadBlob(blob,props.board.name+'.png');setExportError('');}
         else setExportError('PNG export failed.');
-      }, 'image/png');
-    } catch (e) { setExportError('PNG export failed: ' + e.message); }
+      },'image/png');
+    } catch(e){setExportError('PNG export failed: '+e.message);}
   }
   const end = points[1] || measurementCursor;
   const result = canMeasure && points.length && end ? measurement(points[0], end, props.board.format) : null;
   const position = cursor && sourcePoint(cursor, props.board.format);
   const selectedPart = props.selected && props.board.components?.find(c => c.ref === props.selected);
-  const orientationLabel = bottom ? 'Bottom (mirrored)' : 'Top';
+  const orientationLabel = (bottom ? 'Bottom (mirrored)' : 'Top')+(rotation?' · '+rotation+'°':'');
   return <div className={'board-shell' + (maximized ? ' maximized' : '')} ref={wrapper}>
     <div className="viewer-controls" aria-label="Board navigation">
       <div className="view-strip" role="group" aria-label="Board orientation">
         <button aria-pressed={!bottom} title="View top side" onClick={() => props.onBottom(false)}>Top</button>
         <button aria-pressed={bottom} title="View bottom side (mirrored)" onClick={() => props.onBottom(true)}>Bottom</button>
       </div>
+      <button title="Rotate view clockwise 90 degrees" aria-label="Rotate view" onClick={()=>{setRotation(value=>(value+90)%360);fit();}}>↻ {rotation}°</button>
       <label>Units <select aria-label="Coordinate units" value={units} onChange={e => props.onUnits(e.target.value)}><option value="mm">mm</option><option value="in">in</option></select></label>
       <div className="viewer-icon-bar" role="group" aria-label="Viewer tools">
         <button className="icon-tool" disabled={!canMeasure} aria-pressed={measuring} aria-label="Measure"
-          title={canMeasure ? 'Measure distance (Esc to cancel)' : 'Unverified drill coordinate format — hide that layer to measure'}
+          title={canMeasure ? 'Measure distance (Esc to cancel)' : 'Measurement unavailable for the current geometry'}
           onClick={() => { if (measuring) cancel(); else { setPoints([]); setMeasuring(true); } }}>
           <Icon path={icons.measure} />
         </button>
@@ -469,13 +462,13 @@ export default function Board(props) {
             <Icon path={icons.layers} />
           </button>
         )}
-        <button className="icon-tool" aria-label="Reset view" title="Reset view and orientation" onClick={() => { fit(); cancel(); props.onBottom(false); }}>
+        <button className="icon-tool" aria-label="Reset view" title="Reset view and orientation" onClick={() => { fit(); cancel(); setRotation(0); props.onBottom(false); }}>
           <Icon path={icons.reset} />
         </button>
         <button className="icon-tool" aria-label={fullscreen || maximized ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen || maximized ? 'Exit fullscreen (Esc)' : 'Fullscreen'} onClick={toggleFullscreen}>
           <Icon path={fullscreen || maximized ? icons.exitFullscreen : icons.fullscreen} />
         </button>
-        <button className="icon-tool" disabled={!size} aria-label="Save image" title="Save image (PNG)" onClick={exportPng}>
+        <button className="icon-tool" disabled={!size||(props.xorActive&&!props.xorResult)} aria-label="Save image" title="Save image (PNG)" onClick={exportPng}>
           <Icon path={icons.save} />
         </button>
       </div>
@@ -486,7 +479,7 @@ export default function Board(props) {
         onPointerLeave={() => { setHover(null); setCursor(null); }} onPointerUp={pointerUp}
         onPointerCancel={() => { drag.current = null; }} onDoubleClick={() => { if (!measuring && !points.length) fit(); }}/>
       {hover && <div className="canvas-tooltip" role="tooltip">{hover}{componentCategory(hover) && ' · ' + componentCategory(hover)}</div>}
-      <div className="orientation-badge" aria-live="polite">{orientationLabel} · {bottom ? '←X' : 'X→'} {props.board.format === 'gerber' ? 'Y↑' : 'Y↓'}</div>
+      <div className="orientation-badge" aria-live="polite">{orientationLabel} · {rotation===0&&<>{bottom ? '←X' : 'X→'} {props.board.format === 'gerber' ? 'Y↑' : 'Y↓'}</>}</div>
       <div className="navtools">
         <button onClick={() => zoom(.8)} aria-label="Zoom out" title="Zoom out">−</button><span aria-label="Zoom percentage">{Math.round(t.zoom*100)}%</span>
         <button onClick={() => zoom(1.25)} aria-label="Zoom in" title="Zoom in">+</button>
@@ -495,8 +488,10 @@ export default function Board(props) {
       {props.children}
     </div>
     <div className="viewer-status">
-      <span>{canMeasure ? (position ? 'X ' + displayLength(position[0],units) + ' · Y ' + displayLength(position[1],units) + ' ' + units : 'X — · Y — ' + units) : 'Unverified drill coordinate format. Hide that layer to measure.'}</span>
+      <span>{canMeasure ? (position ? 'X ' + displayLength(position[0],units) + ' · Y ' + displayLength(position[1],units) + ' ' + units : 'X — · Y — ' + units) : 'Measurement unavailable for the current geometry.'}</span>
       {props.selected && <span className="selected-pill">Selected: <strong>{props.selected}</strong>{selectedPart?.value ? ' · ' + selectedPart.value : ''}{props.onClearSelection && <button type="button" aria-label="Clear selection" title="Clear selection (Esc)" onClick={props.onClearSelection}>×</button>}</span>}
+      {measuring&&!props.xorActive&&<label><input type="checkbox" checked={snap} onChange={e=>setSnap(e.target.checked)}/>Snap to centers</label>}
+      {measuring&&snapLabel&&<span>Snap: {snapLabel}</span>}
       {measuring && <span role="status">{points.length ? 'Select second point' : 'Select first point'} · Esc to cancel</span>}
       {result && <span role="status">Distance {displayLength(result.distance,units)} {units} · ΔX {displayLength(result.dx,units)} · ΔY {displayLength(result.dy,units)} <button onClick={cancel}>Clear</button></span>}
     </div>

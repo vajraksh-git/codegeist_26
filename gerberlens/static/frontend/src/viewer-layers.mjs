@@ -21,14 +21,15 @@ export function layerGroup(layer) {
 }
 export const drillLayer = (pad) => pad.padType === 'np_thru_hole' ? 'NPTH' : 'PTH';
 export const isVisible = (id, toggles) => toggles[id] !== false;
-export const artworkId = (layer, index) => `file:${index}:${layer.name}`;
+export const artworkName = layer => layer.sourceName&&layer.sourceName!==layer.name ? layer.sourceName+' / '+layer.name : layer.name;
+export const artworkId = (layer, index) => layer.viewerId || `file:${index}:${layer.name}`;
 export const artworkKind = (layer, index, overrides) => overrides[artworkId(layer, index)] || layer.layer;
 
 export function availableLayers(board, old, overrides = {}) {
   if (!board) return [];
   if (board.format === 'gerber') return board.layers.map((file, index) => {
     const kind = artworkKind(file, index, overrides);
-    return { id: artworkId(file, index), kind, label: layerLabel(kind), filename: file.name, detected: file.layer };
+    return { id: artworkId(file, index), kind, label: layerLabel(kind), filename: artworkName(file), detected: file.layer };
   });
   const kinds = new Set();
   for (const source of [board, old].filter(Boolean)) {
@@ -50,4 +51,13 @@ export function availableLayers(board, old, overrides = {}) {
     }
   }
   return [...kinds].sort().map(kind => ({ id: kind, kind, label: layerLabel(kind) }));
+}
+
+const groupOrder=['Copper','Solder mask','Paste','Silkscreen','Outline','Drill','Other artwork'];
+export function orderedLayers(layers,appearance={}) {
+  return [...layers].sort((a,b)=>(appearance[a.id]?.order??groupOrder.indexOf(layerGroup(a.kind))*100)-
+    (appearance[b.id]?.order??groupOrder.indexOf(layerGroup(b.kind))*100));
+}
+export function layerAppearance(layer,appearance={}) {
+  return {color:appearance[layer.id]?.color||layerColor(layer.kind),opacity:appearance[layer.id]?.opacity??1};
 }

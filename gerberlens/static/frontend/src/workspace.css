@@ -93,3 +93,17 @@
 }
 
 .inspector-option { display: flex; align-items: center; gap: 5px; margin: 2px 0 6px; font-size: 12px; }
+
+.geometry-tools { display:grid; gap:7px; margin:6px 0 10px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+.geometry-tools label { display:grid; gap:3px; font-size:12px; }
+.geometry-tools details { display:grid; }
+.geometry-tools details > label { margin:4px 0; }
+.alignment-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; margin:6px 0; }
+.alignment-fields input { width:100%; padding:4px; }
+.geometry-results { display:grid; gap:6px; font-size:12px; }
+.xor-older { color:#f46167; font-weight:600; }
+.xor-newer { color:#16965d; font-weight:600; }
+.layer-row input[type=color] { width:30px; height:27px; padding:2px; }
+.layer-row .layer-opacity { flex:1 1 105px; min-width:0; }
+.layer-opacity input { width:100%; min-width:40px; }
+.selected-pad { background:var(--selected); }
