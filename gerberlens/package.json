@@ -11,11 +11,14 @@
     "build": "npm run build --workspace gerberlens-ui"
   },
   "dependencies": {
-    "@forge/api": "8.6.0",
+    "@forge/api": "8.6.1",
     "@forge/resolver": "2.0.2",
     "@forge/kvs": "2.1.4",
     "fflate": "^0.8.2",
     "gerber-parser": "^4.2.7",
     "gerber-plotter": "^4.2.8"
+  },
+  "overrides": {
+    "prosemirror-view": "^1.42.3"
   }
 }

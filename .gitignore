@@ -1,0 +1,19 @@
+# Local workspace notes, reference material and generated evidence.
+/CODEBASE_MAP.md
+/progress.md
+/issues.txt
+/jaw_droopping_points.txt
+/notes.txt
+/pcb viewer points.txt
+/ripple.txt
+/pcbs/
+/ref images/
+**/.env
+**/.env.*
+**/.forge/
+**/.ruff_cache/
+**/__pycache__/
+**/evidence/
+**/*.log
+/gerberlens/TEST_REPORT.md
+/gerberlens/static/hello-world/

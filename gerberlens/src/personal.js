@@ -40,7 +40,7 @@ export function personalResolvers(resolver){
     const board=await parseFile(input.name,bytes),id=randomUUID();
     const sourcePack=gzipSync(JSON.stringify({[board.format==='kicad'?'a':'art']:{name:input.name,data:bytes.toString('base64')}})).toString('base64');
     if(sourcePack.length>MAX_PACK)throw Error('Compressed board exceeds the personal storage limit.');
-    const meta={id,owner:actor,name:input.name,format:board.format,components:board.components.length,createdAt:new Date().toISOString()};
+    const meta={id,owner:actor,name:input.name,format:board.sourceFormat||board.format,components:board.components.length,createdAt:new Date().toISOString()};
     await kvs.transact().set(metaKey(id),meta).set(dataKey(id),{sourcePack}).set(accessKey(actor,id),{id}).execute();
     return publicMeta(meta,actor);
   });

@@ -117,3 +117,5 @@
 .assembly-row label{flex:1}
 .stackup{margin-top:10px}
 .document-project{padding:12px;overflow:auto}
+.stackup-visual{display:flex;flex-direction:column;gap:1px;border:1px solid var(--border);padding:2px;margin:8px 0}
+.schematic-drawing{touch-action:none;cursor:grab}

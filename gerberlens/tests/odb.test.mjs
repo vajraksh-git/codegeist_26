@@ -15,7 +15,7 @@ test('ODB++ single-step ZIP plots standard positive/negative line and pad featur
   assert.deepEqual(model.bounds,[4.5,-15.3,35.3,-4.7]);
 });
 test('ODB++ reports omitted unsupported records and rejects unsafe archive paths',async()=>{
-  const archive=zipSync({'job/matrix/matrix':entry(matrix),'job/steps/pcb/layers/top/features':entry('UNITS=MM\n$0 r600\nL 0 0 10 10 0 P 0\nT unsupported\n')});
+  const archive=zipSync({'job/matrix/matrix':entry(matrix),'job/steps/pcb/layers/top/features':entry('UNITS=MM\n$0 r600\nL 0 0 10 10 0 P 0\nT unsupported\n$1 rect1000x500\nP 5 5 1 P 0 8 45\n')});
   const model=await parseFile('partial.zip',archive);
   assert.equal(model.layers[0].coordinatesVerified,false);
   assert.match(model.warnings.join(' '),/unsupported/);

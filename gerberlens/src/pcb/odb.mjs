@@ -33,7 +33,7 @@ function parseFeatures(source,name,layer){
       else if(rect)symbols.set(tag.slice(1),{type:'rect',cx:0,cy:0,width:coord(rect[1])*unit,height:coord(rect[2])*unit});
       continue;
     }
-    if(++count>250000)throw Error('ODB++ feature limit exceeded.');
+    if(++count>250000||commands.length>250000)throw Error('ODB++ feature limit exceeded.');
     if(tag==='S'){surface={polarity:f[1],paths:[],current:null,invalid:false};continue;}
     if(surface){
       if(tag==='OB'){surface.current=[coord(f[1]),coord(f[2])];surface.start=surface.current;}
@@ -49,7 +49,7 @@ function parseFeatures(source,name,layer){
     }else if(tag==='P'){
       let shape=symbols.get(f[3]);if(!shape||!/^\d+$/.test(f[6]||'')){unknown++;continue;}
       const orientation=Number(f[6]),angle=orientation>=8?coord(f[7]||0):orientation%4*90;
-      if(orientation>9){unknown++;continue;}
+      if(orientation>9||(shape.type==='rect'&&angle%90!==0)){unknown++;continue;}
       if(shape.type==='rect'&&angle%360){
         const c=Math.cos(angle*Math.PI/180),s=Math.sin(angle*Math.PI/180),w=shape.width/2,h=shape.height/2;
         shape={type:'poly',points:[[-w,-h],[w,-h],[w,h],[-w,h]].map(([x,y])=>[x*c-y*s,x*s+y*c])};
@@ -61,7 +61,8 @@ function parseFeatures(source,name,layer){
       const a=[coord(f[1]),coord(f[2])],b=[coord(f[3]),coord(f[4])],center=[coord(f[5]),coord(f[6])],start=Math.atan2(a[1]-center[1],a[0]-center[0]),end=Math.atan2(b[1]-center[1],b[0]-center[0]),radius=Math.hypot(a[0]-center[0],a[1]-center[1]),cw=f[10]==='Y',tau=2*Math.PI;
       if(!['Y','N'].includes(f[10])||Math.abs(Math.hypot(b[0]-center[0],b[1]-center[1])-radius)>.0001){unknown++;continue;}
       const sweep=(cw?(start-end+tau)%tau:(end-start+tau)%tau)||tau;
-      polarity(f[8]);commands.push({type:'stroke',width:shape.r*2,path:[{type:'arc',start:[...a,start],end:b,center,radius,sweep,dir:cw?'cw':'ccw'}]});include(center,radius+shape.r);
+      polarity(f[8]);commands.push({type:'stroke',width:shape.r*2,path:[{type:'arc',start:[...a,start],end:b,center,radius,sweep,dir:cw?'cw':'ccw'}]});include(a,shape.r);include(b,shape.r);
+      for(const angle of [0,Math.PI/2,Math.PI,Math.PI*1.5])if((cw?(start-angle+tau)%tau:(angle-start+tau)%tau)<=sweep)include([center[0]+radius*Math.cos(angle),center[1]+radius*Math.sin(angle)],shape.r);
     }else unknown++;
   }
   if(surface)throw Error('Incomplete ODB++ surface.');
@@ -73,7 +74,7 @@ export function parseOdbArchive(name,entries){
   const matrixEntry=entries.find(([path])=>/(?:^|\/)matrix\/matrix$/i.test(path));
   if(!matrixEntry)return null;
   const rows=matrix(text(matrixEntry[1])).filter(row=>row.NAME);
-  const copper=rows.filter(row=>['SIGNAL','POWER_GROUND','MIXED'].includes(row.TYPE));
+  const copper=rows.filter(row=>['SIGNAL','POWER_GROUND','MIXED'].includes(row.TYPE)).sort((a,b)=>Number(a.ROW)-Number(b.ROW));
   const features=entries.filter(([path])=>/(?:^|\/)steps\/[^/]+\/layers\/[^/]+\/features$/i.test(path));
   const steps=new Set(features.map(([path])=>path.match(/steps\/([^/]+)\/layers\//i)[1]));
   if(steps.size!==1)throw Error('ODB++ preview requires a single step; panel and repeat structures are unsupported.');

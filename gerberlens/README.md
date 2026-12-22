@@ -1,58 +1,31 @@
-# GerberLens — PCB Viewer
+# GerberLens
 
-GerberLens is a PCB viewer for inspecting KiCad and fabrication files, comparing revisions, and collaborating through Jira. Open **GerberLens** in your Jira project and choose an existing board or use Import PCB on a Jira issue. A single PCB file opens directly in Viewer. Add another revision only when a comparison is useful.
+GerberLens is a browser-based PCB inspection and review app for Jira, with Confluence attachment imports and a contextual Rovo agent. It uses local CAD parsing and Forge storage. PCB data is processed inside the app and is never sent to an external CAD service.
 
-## Viewer controls
+## Capabilities
 
-- Drag to pan, scroll to zoom around the pointer, and use **Fit** to frame the board. **Reset view** returns to the top at fit scale. **Full view** opens browser fullscreen when available and expands within the app frame otherwise. [Atlassian Forge iframe capabilities](https://developer.atlassian.com/platform/forge/custom-ui/iframe/)
-- **Bottom** mirrors the board geometrically. Coordinates and signed X/Y measurement offsets retain the source axis convention. Select **Measure**, click two points, and use Escape to clear the tool. Units can be switched between millimeters and inches.
-- Open **Layers and fabrication** to show, hide, isolate or correct individual artwork layers. X2 file-function attributes take precedence over filenames. The viewer keeps visibility and manual corrections during app navigation. Corrections are viewing preferences for the current session.
-- In **Components**, search by reference, value, footprint or net. Open a pin's net to highlight connected KiCad pads and copper. **Export BOM CSV** groups the extracted component records for the inspected revision. **PNG** captures the current camera, orientation and visible layers. Use **Comments on canvas** to control whether comment markers appear in the image.
-- **Compare** overlays the exact baseline and candidate. **Side by side** gives both revisions the same scale and shares pan and zoom. Selecting a change preserves the camera. **Locate** centers the chosen component. **Focus changes** dims other geometry.
+- **PCB Viewer and Compare:** high-DPI canvas, pan/zoom, orientation, rotation, measurements with reliable center snapping, component/pin/net details, layer color/opacity/order/isolation, semantic differences and bounded raster XOR. Older/Newer rigid alignment includes corresponding drill centers. PNG, comparison CSV and printable HTML layer reports include source names and raster resolution.
+- **3D Viewer:** orbit, pan, zoom, fit and flip. Plotted PCB contours, copper and drills come from the KiCad source. Component volumes are illustrative envelopes based on pad extent; package height and external 3D models are unavailable. PCB thickness and stackup material/thickness are displayed only when declared.
+- **BOM & assembly:** searchable component list and grouped BOM CSV, placement selection across supported views, and a per-source browser-local checklist.
+- **Schematic and design documents:** local inspection of modern KiCad schematics (embedded symbol line/rectangle/circle/arc and pin geometry, wires, labels and sheets), legacy schematic wires and references, modern symbol libraries, footprint files, and KiCad project metadata. Load the required sheets separately in Sources; reference matching cross-probes the current PCB. Legacy external symbol bodies, complex modern symbol features, electrical schematic analysis and library resolution are incomplete.
+- **Manufacturing:** KiCad PCB, RS-274X/X2 Gerber, Excellon (explicit units; ambiguous drill coordinates are preview-only), and bounded ZIP imports. An ODB++ ZIP subset reads the matrix and one step's standard circular and orthogonally oriented rectangular pads, round-aperture lines/arcs and straight polygon surfaces. Unsupported features and negative matrix layers are reported; incomplete layers disable measurements and XOR. ODB++ component/net data, panel/step repeat, arbitrary symbols, compressed feature members, and tar/gzip containers are unsupported. See the [ODB++ format specification](https://odbplusplus.com/design/odb-design-format-specification/).
+- **Collaboration:** registered Jira source sets are immutable, and original historical comparison and discussion records remain accessible through permission-checked resolvers. Component/board comments and Jira tasks retain exact association, duplicate prevention and write confirmation. Rovo provides contextual explain changes/component and summarize discussion actions using existing evidence. All seven MCP identifiers remain unchanged.
+- **My boards:** private Forge-stored personal PCB/fabrication files, independent of ticket boards. Owners can explicitly grant or revoke another Atlassian account's read access. Personal files are bounded to 300 KB before compression and 200 KB compressed storage. Shared sources appear in the recipient's My boards list; they are not Jira attachments.
 
-Native KiCad PCB, Gerber RS-274X and X2 artwork, Excellon `.drl` and fabrication ZIPs use the existing parser stack. Gerber exposes geometry without component or net inference. Excellon integer coordinates without a declared digit format and zero suppression remain viewable, with measurement disabled while that layer is visible. Plating names come from source metadata or explicit filename conventions. Gerber geometry and drills must share a source coordinate origin to align.
+## Development
 
-Direct upload accepts up to 3.5 MB per file. For larger files, attach them in Jira and choose **Jira attachments** in Files. The parser accepts up to 12 MiB per file and ZIPs with up to 32 supported fabrication layers and 12 MiB of extracted artwork. Native KiCad supports component-level comparison. Fabrication files support layer inspection and geometry measurements where coordinate units are known.
+From the Forge app directory:
 
-The workspace has five tabs:
-
-- **Viewer** — inspect geometry and select components without moving the camera. Use Locate to center a selected part.
-- **Changes** — inspect objective changes between two selected revisions and see the overlay.
-- **Components** — search references, values, and footprints in the selected revision.
-- **Activity** — discussion and explicit Jira associations, with comments independently resolved or reopened.
-- **Files** — choose Upload, Jira attachments or Confluence attachments; inspect validation results, open files, add revisions or select an earlier comparison.
-
-Layer controls and component details are collapsible. At narrow widths the workspace stacks vertically. Jira controls the native Rovo sidebar, which can overlay part of the workspace. **Ask about this board** opens GerberLens with the registered board and revision context when Rovo is available.
-
-## Local verification
-
-Run from the app directory after installing Node.js 24, the Forge CLI and the browser test dependencies. The browser suite uses Microsoft Edge.
-
-```powershell
+```sh
 npm ci
 npm test
 npm run build
-node tests/benchmark-viewer.mjs
-uv run --no-project --with playwright python tests/browser_smoke.py
+python tests/browser_smoke.py
 forge lint
 ```
 
-Deploy to development with `forge deploy -e development --non-interactive`. Install it on a development Jira site with `forge install -e development --site <site> --product jira --non-interactive`. Use `--upgrade` on the existing installation when permissions change. Connect Confluence on the same site to import versioned Confluence attachments.
+The browser suite needs Python Playwright and Microsoft Edge. It uses local fixture resolvers and compiled assets; it makes no live Jira mutations.
 
-### External MCP
+GerberLens reuses the MIT-licensed tracespace Gerber parser/plotter and fflate, and its own bounded KiCad and ODB++ readers. Raster geometry comparison has finite resolution and reports omitted pad shapes, so it is intended for visual inspection and review. Live Jira/Confluence permissions, native Rovo rendering and MCP connectivity require site-level verification after development deployment.
 
-The four read tools expose board and component details, exact revision differences, board activity and recorded evidence. Three write tools cover comments, linked Jira tasks and evidence submissions with explicit confirmation. See [connection and tool details](skill.md).
-
-The board list reads metadata. Opening a board rechecks source access before it can reuse parsed geometry from the current Jira app frame. The **Files** tab loads history separately. Activity and component inspection load comments and linked work on demand, and **Refresh** reads the current Jira statuses independently of the geometry.
-
-### Revisions and review history
-
-Open **Files** to view saved comparisons or open one or two registered revisions. Each board has a persistent ID; each revision is addressed by the SHA-256 of its bytes within that board. Comparison identity includes the ordered baseline and candidate hashes. Import a new revision belonging to the existing design, or choose **Create new board (different design)** when importing another design. Imported files stay in Jira or versioned Confluence attachments. Reopening a comparison checks source access and exact content hashes.
-
-Comments bind to the comparison and the actual revision containing their component. Jira tasks link to the exact comparison; use **Link existing** to explicitly carry a task forward while keeping its previous association. Legacy records without verified comparison identity are displayed as earlier or unspecified. Jira parent-child relationships remain intact. Older comparisons lost before the registry was added cannot be reconstructed with certainty; their preserved tasks and comments are never assigned by component-name matching.
-
-Board activity reports actual Jira statuses. The viewer does not calculate release readiness or inferred blockers. Legacy evidence and action keys are retained for compatible reads and explicit submissions.
-
-See [DEMO.md](DEMO.md), [skill.md](skill.md) and [TEST_REPORT.md](TEST_REPORT.md).
-
-Fresh installations contain no boards. Import PCB is the starting action. Test files are available in the repository for local verification only and are excluded from the Forge deployment.
+The stable fallback branch is gerberlens-clean-ui. The viewer release remains a local development candidate unless explicitly approved for a different environment.
