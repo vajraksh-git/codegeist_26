@@ -2,7 +2,7 @@ const child = (node, tag) => node?.find((item) => Array.isArray(item) && item[0]
 const children = (node, tag) => (node || []).filter((item) => Array.isArray(item) && item[0] === tag);
 const value = (node, tag, fallback = '') => child(node, tag)?.[1] ?? fallback;
 
-function tree(source) {
+export function parseSExpression(source, expected) {
   const root = [],
     stack = [root];
   const tokens = /\s+|;[^\n]*|"(?:\\.|[^"\\])*"|[()]|[^\s();"\\]+/gy;
@@ -24,8 +24,8 @@ function tree(source) {
       stack.at(-1).push(token.startsWith('"') ? token.slice(1, -1).replace(/\\(["\\])/g, '$1') : token);
     }
   }
-  if (stack.length !== 1 || root.length !== 1 || root[0][0] !== 'kicad_pcb')
-    throw Error('Expected one complete kicad_pcb document.');
+  if (stack.length !== 1 || root.length !== 1 || !Array.isArray(root[0]) || (expected && root[0][0] !== expected))
+    throw Error('Expected one complete '+(expected||'KiCad')+' document.');
   return root[0];
 }
 function number(v) {
@@ -138,7 +138,7 @@ export function bounds(points) {
   return Number.isFinite(b[0]) ? b.map(rounded) : null;
 }
 export function parseKiCad(source, name) {
-  const root = tree(source.replace(/^\uFEFF/, ''));
+  const root = parseSExpression(source.replace(/^\uFEFF/, ''),'kicad_pcb');
   const nets = new Map(children(root, 'net').map((n) => [n[1], n[2]]));
   const copperLayers = (child(root, 'layers') || []).filter(n => Array.isArray(n) && /\.Cu$/.test(n[1])).map(n => n[1]);
   if (!copperLayers.length) copperLayers.push('F.Cu', 'B.Cu');
@@ -238,5 +238,12 @@ export function parseKiCad(source, name) {
     bounds([...graphics.flatMap((g) => g.points), ...components.map((c) => [c.x, c.y])]);
   if (!box) throw Error('This KiCad board contains no supported geometry.');
   if (!edges.length) warnings.add('No Edge.Cuts geometry. Dimensions use artwork extents.');
-  return { name, format: 'kicad', bounds: box, components, graphics, copperLayers, warnings: [...warnings] };
+  const thicknessRaw=value(child(root,'general'),'thickness',null);
+  const thickness=thicknessRaw!==null&&Number.isFinite(Number(thicknessRaw))&&Number(thicknessRaw)>0?Number(thicknessRaw):null;
+  const stackup=children(child(child(root,'setup'),'stackup'),'layer').map(layer=>{
+    const raw=value(layer,'thickness',null);
+    return {name:layer[1],type:value(layer,'type',null),material:value(layer,'material',null),
+      thickness:raw!==null&&Number.isFinite(Number(raw))&&Number(raw)>=0?Number(raw):null};
+  });
+  return { name, format: 'kicad', bounds: box, components, graphics, copperLayers, thickness, stackup, warnings: [...warnings] };
 }

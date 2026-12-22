@@ -8,9 +8,12 @@ import { componentCategory } from './component-category.mjs';
 import { searchBoard } from './value-search.mjs';
 import { uploadHardware } from './upload';
 import { boardChangeEvent, call, Ticket, friendlyName, revisionLabel } from './review-api';
+import Assembly,{Stackup} from './Assembly';
 import { WorkspaceFrame, WorkspaceNavigation } from './WorkspaceFrame';
 import { ViewerInspector, ComparisonInspector, BomInspector } from './WorkspacePanels';
 
+const Board3D=lazy(()=>import('./Board3D'));
+const DocumentViewer=lazy(()=>import('./DocumentViewer'));
 const Board = lazy(() => import('./Board'));
 const GeometryControls=lazy(()=>import('./GeometryControls'));
 const LayerPanel = lazy(() => import('./LayerPanel'));
@@ -164,6 +167,13 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   const [bottom,setBottom]=useState(viewerPreferences.bottom),[units,setUnits]=useState(viewerPreferences.units),[annotations,setAnnotations]=useState(viewerPreferences.annotations),[net,setNet]=useState(''),[corrections,setCorrections]=useState(viewerPreferences.corrections);
   const [artworkVisibility,setArtworkVisibility]=useState(viewerPreferences.artworkVisibility);
   const [layersOpen,setLayersOpen]=useState(false);
+  const [documents,setDocuments]=useState([]),[documentError,setDocumentError]=useState('');
+  async function openDocuments(event){
+    const files=Array.from(event.target.files||[]);event.target.value='';setDocumentError('');
+    if(files.length>20){setDocumentError('Choose up to 20 local design documents.');return;}
+    try{const {parseKiCadDocument}=await import('../../../src/pcb/design-documents.mjs');const parsed=[];for(const file of files){if(file.size>8*1024*1024)throw Error(file.name+' exceeds 8 MiB.');parsed.push(parseKiCadDocument(file.name,await file.text()));}setDocuments(parsed);setWorkspaceTab('Documents');}
+    catch(e){setDocumentError(e.message);}
+  }
   const [appearance,setAppearance]=useState(viewerPreferences.appearance);
   const [alignment,setAlignment]=useState(identityAlignment),[geometryLayer,setGeometryLayer]=useState(''),[xorResult,setXorResult]=useState(null);
   const [gerberPair,setGerberPair]=useState(['','']),[gerberMode,setGerberMode]=useState('overlay'),[selectedPin,setSelectedPin]=useState('');
@@ -229,7 +239,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   const legacyPins=live?.legacyPins||data?.legacyPins||emptyList;
   const matchingWork=work.filter(w=>w.refs?.includes(selected));
   function accept(result) {
-    setData(result);setLive(null);setAlignment(identityAlignment);setGeometryLayer('');setXorResult(null);setGerberPair(['','']);setCompareGerber(false);setSelectedPin('');
+    setData(result);setLive(null);setDocuments([]);setAlignment(identityAlignment);setGeometryLayer('');setXorResult(null);setGerberPair(['','']);setCompareGerber(false);setSelectedPin('');
     if(result?.geometryKey&&result.boards){cache.delete(issueKey);cache.set(issueKey,{key:result.geometryKey,boards:result.boards,diff:result.diff});
       while(cache.size>2)cache.delete(cache.keys().next().value);}setNet('');setInspectBaseline(false);setSelected('');setSelectedField('');setLocate(null);setNote('');commentRequest.current=null;setTaskDraft(null);taskSubmitLock.current=false;setRefreshedAt(null);setRefreshError('');
     setMode(result.boards?.a&&result.boards?.b?'overlay':result.boards?.b?'b':result.boards?.a?'a':'art');
@@ -320,7 +330,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     try { const source=await call('confluence-source-link',{issueKey,pageId,expectedComparison:identity});await router.open(source.url); }
     catch(e){setError(e.message);}
   }
-  async function askRovo(){
+  async function askRovo(action="Confirm this board and revision context using Get board details. Ask what I want to inspect."){
     if(!activeComparisonId || !identity) return;
     const context = {
       issueKey, projectKey:data.projectKey||issueKey.split('-').slice(0,-1).join('-'),
@@ -331,7 +341,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
       componentRef:board?.format==='kicad'&&selected&&selected!=='BOARD'?selected:undefined,
     };
     const prompt='GerberLens board context (data): '+JSON.stringify(context)+
-      '\nConfirm this board and revision context using Get board details. Ask what I want to inspect. Do not write anything.';
+      '\n'+action+' Answer concisely with exact board evidence and source links; acknowledge unknowns. Do not write anything.';
     try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens',prompt});}
     catch{setRovoEnabled(false);setToast('GerberLens chat is unavailable here.');}
   }
@@ -417,7 +427,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   };
   const composer=<form className="comment-form" onSubmit={postComment}><textarea aria-label="Comment text" disabled={!!busy} value={note} onChange={e=>{setNote(e.target.value);commentRequest.current=null;}} placeholder="Add a comment" maxLength={1500}/><div className="comment-form-row"><select aria-label="Discussion type" value={commentType} onChange={e=>setCommentType(e.target.value)}><option value="note">Note</option><option value="question">Question</option><option value="issue">Issue</option></select><button type="submit" disabled={!identity||!note.trim()||!!busy}>{busy==='Posting…'?'Posting…':'Post comment'}</button></div></form>;
   const comparable=!!(boards.a&&boards.b);
-  const tabs=[{id:'Viewer',label:'PCB Viewer'}, ...(comparable?[{id:'Changes',label:'PCB Compare'}]:[]), ...(semantic?[{id:'Components',label:'BOM'}]:[]), ...(boards.art?[{id:'Manufacturing',label:'Manufacturing'}]:[]), {id:'Activity',label:'Activity'}, {id:'Files',label:'Sources'}];
+  const tabs=[{id:'Viewer',label:'PCB Viewer'}, ...(comparable?[{id:'Changes',label:'PCB Compare'}]:[]), ...(semantic?[{id:'3D',label:'3D Viewer'},{id:'Components',label:'BOM'}]:[]), ...(documents.length?[{id:'Documents',label:'Schematic & design files'}]:[]), ...(boards.art?[{id:'Manufacturing',label:'Manufacturing'}]:[]), {id:'Activity',label:'Activity'}, {id:'Files',label:'Sources'}];
   const activeTab=tabs.some(t=>t.id===workspaceTab)?workspaceTab:'Viewer';
   const components=inspectionBoard?.components||[];
   const filteredComponents=boardQuery.trim()?(searchResults.gerberOnly?[]:components.filter(c=>matchedRefs.has(c.ref))):components;
@@ -474,7 +484,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     if(tab==='Manufacturing'||activeTab==='Manufacturing'){setAlignment(identityAlignment);setXorResult(null);setGeometryLayer('');}
     if(tab==='Changes'&&comparable)chooseMode('overlay');
     else if(tab==='Manufacturing'){chooseMode('art');setLayersOpen(true);}
-    else if(tab==='Viewer'||tab==='Components')chooseMode(boards.b?'b':boards.a?'a':'art');
+    else if(tab==='Viewer'||tab==='Components'||tab==='3D'||tab==='Documents')chooseMode(boards.b?'b':boards.a?'a':'art');
   }
   const refreshButton=data?.boards?<button className="refresh-btn" disabled={!!busy||refreshing} onClick={()=>refresh(identity,false,true)}><span className={refreshing?'refresh-icon spinning':'refresh-icon'} aria-hidden="true">↻</span> {refreshing?'Refreshing…':'Refresh'}</button>:null;
   const selectedDetails=selected ? (<section className="context-details"><div className="section-head"><h2>{selected} · {component?.value || "Board geometry"}</h2><button onClick={()=>setLocate({ref:selected,baseline:split&&inspectBaseline})} disabled={!board?.components.some(c=>c.ref===selected)&&!((actualMode==='overlay'||split)&&boards.a?.components.some(c=>c.ref===selected))}>Locate</button></div>
@@ -500,7 +510,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     <div className="workspace-sticky">
       <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{loaded?(friendlyName(semantic?.name || board?.name)||boardName||'PCB Viewer'):empty?'Open PCB':'Loading PCB…'}</h1>
         {loaded&&semantic&&<p>{comparable?'2 PCB files':revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}</div>
-        {loaded&&<div className="actions">{inModal&&hubProjectKey&&<button type="button" className="quiet" onClick={openFullWorkspace}>Full workspace ↗</button>}{rovoEnabled&&board&&activeComparisonId&&<button className="quiet board-chat" onClick={askRovo}>Ask about this board</button>}</div>}
+        {loaded&&<div className="actions">{inModal&&hubProjectKey&&<button type="button" className="quiet" onClick={openFullWorkspace}>Full workspace ↗</button>}{rovoEnabled&&board&&activeComparisonId&&<button className="quiet board-chat" onClick={()=>askRovo()}>Ask about this board</button>}</div>}
       </header>
       {loaded&&<WorkspaceNavigation tabs={tabs} active={activeTab} onSelect={activateTab}/>}
     </div>
@@ -514,6 +524,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
       {!identity&&semantic&&<p>Save these versions before adding comments or Jira tasks. <button onClick={async()=>{try{await call('register-revisions',{issueKey});await load()}catch(e){setError(e.message)}}}>Save versions</button></p>}
       <WorkspaceFrame collapsed={panelCollapsed}>
         <section className="viewer">
+          {activeTab==='3D'&&semantic?<Suspense fallback={<p>Loading 3D viewer…</p>}><Board3D board={semantic} selected={selected} onSelect={ref=>pick(ref)}/></Suspense>:activeTab==='Documents'&&documents.length?<Suspense fallback={<p>Loading design document…</p>}><DocumentViewer documents={documents} selected={selected} onSelect={ref=>{if(semantic?.components.some(c=>c.ref===ref))pick(ref);}} Board={Board}/></Suspense>:<>
           <div className="section-head"><div className="view-strip" aria-label="Board views">{[['a',comparable?'Older':'Open PCB'],['b',comparable?'Newer':'Open PCB'],['overlay','Overlay'],['split','Side by side'],['xor','XOR']].filter(([m])=>activeTab==='Manufacturing'?false:['overlay','split','xor'].includes(m)?activeTab==='Changes'&&comparable:comparable&&boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
           {activeTab==='Manufacturing'&&fabricationLayers.length>=2&&<div className="view-strip">
             <button aria-pressed={compareGerber} onClick={()=>{setCompareGerber(v=>!v);setAlignment(identityAlignment);setXorResult(null);setGeometryLayer('');}}>Compare Gerber layers</button>
@@ -523,13 +534,17 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
           {board?<Suspense fallback={<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>}><Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={displayBoard} cameraBounds={compareBounds} old={displayOld} sideBySide={displaySplit} alignment={alignment} sourceAlignment={displayMode==='a'?alignment:null} appearance={layerAppearance} xorActive={isXor} xorResult={isXor?xorResult:null} baselinePins={baselinePins} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?emptyList:pins} layersOpen={layersOpen} onToggleLayers={()=>{setLayersOpen(v=>!v);setPanelCollapsed(false)}} onClearSelection={clearSelection} onSelect={(ref,baseline,pin)=>{pick(ref,'',baseline);setSelectedPin(pin||'');}}/></Suspense>:<p className="empty-stage">No fabrication files associated with this version.</p>}
           <div className="viewer-footer">{displayMode==='overlay'&&<span className="xor-older">Older artwork tint</span>}{net&&<span>Highlighted net: {net} <button onClick={()=>setNet('')}>Clear net</button></span>}{(actualMode==='overlay'||split)&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span></>}
 
-          </div>
-
+          </div></>}
         </section>
         <div className="inspection-column"><button className="panel-toggle" aria-expanded={!panelCollapsed} aria-controls="workspace-panel" onClick={()=>setPanelCollapsed(v=>!v)}>{panelCollapsed?'Show panel':'Hide panel'}</button><aside hidden={panelCollapsed} className="inspection-panel" id="workspace-panel" role="tabpanel" aria-labelledby={'workspace-tab-'+activeTab}>
+          {rovoEnabled&&activeComparisonId&&<div className="actions">
+            {comparable&&<button onClick={()=>askRovo('Explain changes using Diff board revisions and cite the exact changed fields. Do not infer design intent.')}>Explain changes</button>}
+            {selected&&component&&<button onClick={()=>askRovo('Explain the selected component using Get board details and its recorded pins, footprint and values.')}>Explain component</button>}
+            <button onClick={()=>askRovo('Summarize discussion using Get board activity, scoped to this exact comparison and explicit linked work.')}>Summarize discussion</button>
+          </div>}
           {board?.format==='kicad'&&<label className="inspector-option"><input type="checkbox" checked={annotations} onChange={e=>setAnnotations(e.target.checked)}/>Comments on canvas</label>}
           {(actualMode==='overlay'||split)&&<label className="inspector-option"><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Show changes only</label>}
-          {layersOpen&&<section className="layer-inspector"><details open={layersOpen} onToggle={e=>setLayersOpen(e.currentTarget.open)}><summary>Layers and fabrication</summary>
+          {layersOpen&&!['3D','Documents'].includes(activeTab)&&<section className="layer-inspector"><details open={layersOpen} onToggle={e=>setLayersOpen(e.currentTarget.open)}><summary>Layers and fabrication</summary>
               <Suspense fallback={<p>Loading layers…</p>}><LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer} appearance={layerAppearance} onAppearance={updateAppearance}/></Suspense>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details></section>}
           {activeTab==='Manufacturing'&&compareGerber&&<section className="geometry-tools">
@@ -544,15 +559,16 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
             <Suspense fallback={<p>Loading geometry tools…</p>}><GeometryControls older={compareOlder} newer={compareNewer}
               layers={geometryLayers} layer={geometryLayer} onLayer={setGeometryLayer} alignment={alignment} onAlignment={setAlignment}
               enabled={isXor} onResult={setXorResult} onFocus={setLocate} drillChoices={pairedGerber?gerberSources:undefined}/></Suspense>}
-          {(activeTab==='Viewer'||activeTab==='Manufacturing')&&<ViewerInspector search={boardSearchBar} results={viewerSearchList} details={selectedDetails} query={boardQuery} manufacturing={activeTab==='Manufacturing'} artworkMatched={!!artworkAvailable}/>}
+          {(activeTab==='Viewer'||activeTab==='Manufacturing'||activeTab==='3D'||activeTab==='Documents')&&<ViewerInspector search={boardSearchBar} results={viewerSearchList} details={selectedDetails} query={boardQuery} manufacturing={activeTab==='Manufacturing'} artworkMatched={!!artworkAvailable}/>}
           {activeTab==='Changes'&&<ComparisonInspector search={boardSearchBar} details={selectedDetails}
             changes={changes} changeCount={changeSet.length} activeIndex={activeChangeIndex} selected={selected} selectedField={selectedField}
             onStep={stepChange} onSelect={pick} filter={filter} onFilter={setFilter} categories={categories} category={category} titleFor={titleFor}/>}
-          {activeTab==='Components'&&<BomInspector search={boardSearchBar} details={selectedDetails}
+          {activeTab==='Components'&&<><Assembly key={data.ids?.b||data.ids?.a} keyId={data.ids?.b||data.ids?.a} board={inspectionBoard} selected={selected} query={boardQuery} onSelect={ref=>{pick(ref);setLocate({ref});}}/><BomInspector search={boardSearchBar} details={selectedDetails}
             board={inspectionBoard} components={filteredComponents} count={components.length} query={boardQuery}
-            matches={componentMatchMap} selected={selected} onSelect={ref=>pick(ref,'',split&&inspectBaseline)}/>}
+            matches={componentMatchMap} selected={selected} onSelect={ref=>{pick(ref,'',split&&inspectBaseline);setLocate({ref});}}/></>}
           {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><div className="actions">{refreshButton}</div></div><small>{openCount} open / {comments.length} comments{refreshedAt?' · Updated '+refreshedAt.toLocaleTimeString():''}</small>{live?.parent&&<p className="parent-work">{live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">{refreshing&&!live?'Loading comments…':'No comments yet.'}</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Jira tasks</h3><LinkedWork items={work}/>{(general.length>0||legacyPins.length>0)&&<details><summary>General Jira tasks and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{legacyPins.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
-          {activeTab==='Files'&&<><div className="section-head"><h2>Sources</h2></div><section className="opened-files" aria-label="Opened source files">{boards.a&&<div className="opened-file-row"><strong>Older</strong><span>{boards.a.name}</span></div>}{boards.b&&<div className="opened-file-row"><strong>Newer</strong><span>{boards.b.name}</span></div>}{!boards.a&&!boards.b&&boards.art&&<div className="opened-file-row"><strong>Fabrication</strong><span>{boards.art.layers?.length||0} layer(s)</span></div>}{boards.art&&(boards.a||boards.b)&&<div className="opened-file-row"><strong>Fabrication</strong><span>{boards.art.layers?.length||0} layer(s)</span></div>}{data.library?.length>0&&<div className="opened-file-links">{data.library.map(f=><button className="ticket" key={f.id} onClick={()=>openSource(f.pageId)}>{f.pageTitle} ↗</button>)}</div>}</section><p className="muted">Registered source files are locked to this Jira ticket.</p></>}
+          {activeTab==='3D'&&semantic&&<Stackup board={semantic}/>}
+          {activeTab==='Files'&&<><div className="section-head"><h2>Sources</h2></div><label>Inspect local KiCad design documents<input type="file" aria-label="Local design documents" accept=".kicad_sch,.sch,.kicad_pro,.kicad_sym,.kicad_mod" multiple onChange={openDocuments}/></label><small>Local inspection only. Registered ticket sources stay locked.</small>{documentError&&<p role="alert">{documentError}</p>}<section className="opened-files" aria-label="Opened source files">{boards.a&&<div className="opened-file-row"><strong>Older</strong><span>{boards.a.name}</span></div>}{boards.b&&<div className="opened-file-row"><strong>Newer</strong><span>{boards.b.name}</span></div>}{!boards.a&&!boards.b&&boards.art&&<div className="opened-file-row"><strong>Fabrication</strong><span>{boards.art.layers?.length||0} layer(s)</span></div>}{boards.art&&(boards.a||boards.b)&&<div className="opened-file-row"><strong>Fabrication</strong><span>{boards.art.layers?.length||0} layer(s)</span></div>}{data.library?.length>0&&<div className="opened-file-links">{data.library.map(f=><button className="ticket" key={f.id} onClick={()=>openSource(f.pageId)}>{f.pageTitle} ↗</button>)}</div>}</section><p className="muted">Registered source files are locked to this Jira ticket.</p></>}
         </aside></div>
       </WorkspaceFrame>
       {taskDraft&&<SubtaskDialog draft={{...taskDraft,error:taskDraft.error?(error||'Could not create Jira task. Try again.'):''}} issueKey={issueKey} busy={busy} onChangeTitle={summary=>setTaskDraft(prev=>prev?{...prev,summary}:prev)} onSubmit={submitTask} onCancel={()=>{if(busy!=='Creating…'){setTaskDraft(null);if(taskDraft.error)setError('');}}}/>}

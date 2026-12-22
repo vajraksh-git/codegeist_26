@@ -107,3 +107,13 @@
 .layer-row .layer-opacity { flex:1 1 105px; min-width:0; }
 .layer-opacity input { width:100%; min-width:40px; }
 .selected-pad { background:var(--selected); }
+
+.schematic-drawing{flex:1;min-height:0;width:100%;background:#111923;display:block}
+.schematic-drawing g[role=button]{cursor:pointer}
+.schematic-drawing g[role=button]:focus{outline:none}
+.schematic-drawing g[role=button]:focus circle{stroke:#fff;stroke-width:.3}
+.assembly{border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:8px}
+.assembly-row{display:flex;align-items:center;gap:8px;padding:3px 0}
+.assembly-row label{flex:1}
+.stackup{margin-top:10px}
+.document-project{padding:12px;overflow:auto}
