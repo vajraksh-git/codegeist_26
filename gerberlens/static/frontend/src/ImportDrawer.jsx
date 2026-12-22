@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ACCEPT, PCB_FILE, validateUpload, uploadSelection } from '../../../src/pcb/uploads.mjs';
 import { fileLabel } from '../../../src/pcb/layers.mjs';
 
-function FileChoices({ files, current, library, kind, pageId, onApply, busy, newBoard=false, destination='', hasExistingBoard=false, error='' }) {
+function FileChoices({ files, current, library, kind, pageId, onApply, busy, error='' }) {
   const [active] = useState(() => ({ ...current }));
-  const existing = newBoard?[]:[active.art || []].flat();
+  const existing = [active.art || []].flat();
   const scope = kind === 'Jira' ? (id) => !id.startsWith('cf:') : (id) => id.startsWith('cf:' + pageId + ':');
   const inScope = existing.filter(scope),
     elsewhere = existing.filter((id) => !scope(id));
@@ -17,7 +17,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy, new
   ];
   const boards = choices.filter((f) => PCB_FILE.test(f.name));
   const artwork = files.filter((f) => !PCB_FILE.test(f.name));
-  const [slots, setSlots] = useState({ a: newBoard?'':active.a || '', b: newBoard?'':active.b || '' });
+  const [slots, setSlots] = useState({ a: active.a || '', b: active.b || '' });
   const [artworkSlot,setArtworkSlot] = useState('');
   const [confirmPair,setConfirmPair] = useState(false);
   const oldIds = new Set(inScope.map((id) => currentFile(id)?.attachmentId || id));
@@ -49,23 +49,27 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy, new
     (maxArtExceeded ? 'Select up to 32 fabrication files.' : '') ||
     (sizeExceeded ? sizeExceeded.name + ' exceeds the 12 MB limit.' : '') ||
     (totalBytes > 24 * 1024 * 1024 ? 'Selected files exceed the 24 MB review limit.' : '');
-  const apply = (confirmedPair = confirmPair) => {
+  const apply = (opts = {}) => {
+    const confirmedPair = opts.confirmPair ?? confirmPair;
+    const asNewBoard = !!opts.newBoard;
+    const sameBoard = opts.confirmSameBoard ?? confirmedPair;
+    const artIds = asNewBoard ? selected : [...elsewhere, ...selected];
     if (kind === 'Jira')
       return onApply('import', {
         expectedSelection: active,
         artworkSlot,
         confirmPair: confirmedPair,
-        confirmSameBoard: destination === 'existing' || confirmedPair,
-        newBoard,
+        confirmSameBoard: sameBoard,
+        newBoard: asNewBoard,
         ...slots,
-        art: [...elsewhere, ...selected],
+        art: artIds,
       });
     const input = {
       pageId,
       artworkSlot,
       confirmPair: confirmedPair,
-      confirmSameBoard: destination === 'existing' || confirmedPair,
-      newBoard,
+      confirmSameBoard: sameBoard,
+      newBoard: asNewBoard,
       expectedSelection: active,
       gerberAttachmentIds: selected,
     };
@@ -73,21 +77,22 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy, new
       ['a', 'revAAttachmentId'],
       ['b', 'revBAttachmentId'],
     ]) {
-      if (newBoard || slots[slot] !== (active[slot] || '')) input[key] = slots[slot] || '';
+      if (asNewBoard || slots[slot] !== (active[slot] || '')) input[key] = slots[slot] || '';
     }
     return onApply('importFromConfluence', input);
   };
-  const needsDestination = hasExistingBoard && !destination;
-  const canSubmit = hasSelection && !inlineError && !needsDestination && !busy;
+  const canSubmit = hasSelection && !inlineError && !busy;
   const lowOverlapPrompt = /share few component references/i.test(error || '');
+  const unknownBoardPrompt = /confirm the new revision belongs/i.test(error || '');
+  const unrelatedPrompt = /unrelated to the selected board/i.test(error || '');
   return (
     <>
-      <p className="muted">Pick one PCB file to view, or Before and After files to compare.</p>
+      <p className="muted">Choose a Before file, and optionally an After file to compare.</p>
       {boards.length > 0 && (
         <div className="revision-pair pair-with-swap">
           {['a', 'b'].map((slot) => (
             <label key={slot}>
-              {slot === 'a' ? 'Before (.kicad_pcb)' : 'After (.kicad_pcb)'}
+              {slot === 'a' ? 'Before (.kicad_pcb)' : 'After (optional)'}
               <select
                 aria-label={slot === 'a' ? 'Before (.kicad_pcb)' : 'After (.kicad_pcb)'}
                 value={slots[slot]}
@@ -178,8 +183,31 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy, new
         <div className="inline-confirm" role="alert">
           <p>These files share few part references. Confirm they are versions of the same board before comparing.</p>
           <div className="actions">
-            <button type="button" className="primary" disabled={busy} onClick={() => { setConfirmPair(true); apply(true); }}>
+            <button type="button" className="primary" disabled={busy} onClick={() => { setConfirmPair(true); apply({ confirmPair: true, confirmSameBoard: true }); }}>
               Confirm and compare
+            </button>
+          </div>
+        </div>
+      )}
+      {unknownBoardPrompt && (
+        <div className="inline-confirm" role="alert">
+          <p>Confirm these files belong to the current board, or open them as a new board.</p>
+          <div className="actions">
+            <button type="button" className="primary" disabled={busy} onClick={() => apply({ confirmSameBoard: true })}>
+              Add to this board
+            </button>
+            <button type="button" disabled={busy} onClick={() => apply({ newBoard: true })}>
+              Open as new board
+            </button>
+          </div>
+        </div>
+      )}
+      {unrelatedPrompt && (
+        <div className="inline-confirm" role="alert">
+          <p>This design does not match the current board. Existing comments and history will be preserved.</p>
+          <div className="actions">
+            <button type="button" className="primary" disabled={busy} onClick={() => apply({ newBoard: true })}>
+              Open as new board
             </button>
           </div>
         </div>
@@ -188,16 +216,15 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy, new
         <button
           className="primary"
           disabled={!canSubmit}
-          onClick={() => apply(false)}
+          onClick={() => apply()}
         >
-          {isCompare ? 'Compare files' : 'Open PCB'}
+          {isCompare ? 'Compare PCBs' : 'Open PCB'}
         </button>
-        {needsDestination && <small className="muted">Choose Add to this board or Create a new board.</small>}
       </div>
     </>
   );
 }
-function Library({ data, call, onApply, busy, newBoard, destination, hasExistingBoard, error }) {
+function Library({ data, call, onApply, busy, error }) {
   const [query, setQuery] = useState(''),
     [search, setSearch] = useState(''),
     [showSearch, setShowSearch] = useState(false),
@@ -346,9 +373,6 @@ function Library({ data, call, onApply, busy, newBoard, destination, hasExisting
           pageId={pageId}
           onApply={onApply}
           busy={busy}
-          newBoard={newBoard}
-          destination={destination}
-          hasExistingBoard={hasExistingBoard}
           error={error}
         />
       )}
@@ -356,12 +380,7 @@ function Library({ data, call, onApply, busy, newBoard, destination, hasExisting
   );
 }
 export default function ImportDrawer({ data, close, call, onApply, busy, error, inline = false, hideTitle = false }) {
-  const hasExistingBoard = !!(data.boardId || data.comparisons?.length > 0);
-  const [destination, setDestination] = useState('');
-  const newBoard = hasExistingBoard && destination === 'new';
-  const [revisionSlots, setRevisionSlots] = useState({ a: data.ids?.a || '', b: data.ids?.b || '' });
-  const [confirmSaved, setConfirmSaved] = useState(false);
-  const [uploadFiles, setUploadFiles] = useState([]), [uploadError, setUploadError] = useState(''), [preview, setPreview] = useState([]), [validating, setValidating] = useState(false), [compareUpload, setCompareUpload] = useState(false);
+  const [uploadFiles, setUploadFiles] = useState([]), [uploadError, setUploadError] = useState(''), [preview, setPreview] = useState([]), [validating, setValidating] = useState(false);
   const previewGeneration = useRef(0);
   const [tab, setTab] = useState('Upload'),
     [drag, setDrag] = useState(false);
@@ -393,10 +412,10 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
     } catch (e) { if (generation === previewGeneration.current) setUploadError(e.message); }
     finally { if (generation === previewGeneration.current) setValidating(false); }
   };
-  const uploadPcbCount = uploadFiles.filter((f) => PCB_FILE.test(f.name)).length;
-  const uploadIsCompare = uploadPcbCount === 2 || (destination === 'existing' && uploadPcbCount === 1 && compareUpload);
-  const needsUploadDestination = hasExistingBoard && !destination;
+  const uploadPcbFiles = uploadFiles.filter((f) => PCB_FILE.test(f.name));
+  const uploadIsCompare = uploadPcbFiles.length === 2;
   const unrelatedError = /unrelated to the selected board/i.test(error || '');
+  const unknownBoardError = /confirm the new revision belongs/i.test(error || '');
   const Wrapper = inline ? 'section' : 'dialog';
   return (
     <Wrapper
@@ -439,43 +458,10 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
           </button>
         ))}
       </div>
-      {hasExistingBoard && (
-        <fieldset className="import-destination">
-          <legend>Destination</legend>
-          <div className="destination-choices" role="radiogroup" aria-label="Board destination">
-            <label className={'destination-choice' + (destination === 'existing' ? ' selected' : '')}>
-              <input
-                type="radio"
-                name="board-destination"
-                value="existing"
-                checked={destination === 'existing'}
-                disabled={busy}
-                onChange={() => setDestination('existing')}
-              />
-              Add to this board
-            </label>
-            <label className={'destination-choice' + (destination === 'new' ? ' selected' : '')}>
-              <input
-                type="radio"
-                name="board-destination"
-                value="new"
-                checked={destination === 'new'}
-                disabled={busy}
-                onChange={() => setDestination('new')}
-              />
-              Create a new board
-            </label>
-          </div>
-        </fieldset>
-      )}
       <div id="import-source" role="tabpanel" aria-labelledby={'tab-' + tab}>
         {tab === 'Jira' ? (
           <FileChoices
-            key={String(newBoard)}
             kind="Jira"
-            newBoard={newBoard}
-            destination={destination}
-            hasExistingBoard={hasExistingBoard}
             files={data.files}
             library={data.library || []}
             current={data.selection}
@@ -485,14 +471,10 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
           />
         ) : tab === 'Confluence' ? (
           <Library
-            key={String(newBoard)}
             data={data}
             call={call}
             onApply={onApply}
             busy={busy}
-            newBoard={newBoard}
-            destination={destination}
-            hasExistingBoard={hasExistingBoard}
             error={error}
           />
         ) : (
@@ -526,122 +508,67 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
             >
               Drop files here or browse
             </button>
-            <small>KiCad PCB, Gerber, drill files, or ZIP · max 3.5 MB per file</small>
+            <small>Select Before, and optionally After to compare · KiCad PCB, Gerber, drill, or ZIP (max 3.5 MB each)</small>
             {validating && <p role="status">Checking file geometry…</p>}
             {uploadError && <p role="alert" className="notice error">{uploadError}</p>}
             {uploadFiles.length > 0 && (
               <div className="file-preview">
-                <strong>Ready to open</strong>
+                <strong>Ready to {uploadIsCompare ? 'compare' : 'open'}</strong>
                 <ul>
-                  {uploadFiles.map((f) => (
+                  {uploadFiles.map((f, idx) => (
                     <li key={f.name}>
-                      {f.name} · {(f.size / 1024).toFixed(1)} KB · {PCB_FILE.test(f.name) ? 'KiCad' : fileLabel(f.name)} · {preview.find((p) => p.name === f.name)?.summary} · {preview.find((p) => p.name === f.name)?.dimensions}
+                      {uploadIsCompare && PCB_FILE.test(f.name) ? (uploadPcbFiles.indexOf(f) === 0 ? 'Before: ' : 'After: ') : ''}
+                      {f.name} · {(f.size / 1024).toFixed(1)} KB · {PCB_FILE.test(f.name) ? 'KiCad' : fileLabel(f.name)} · {preview[idx]?.summary} · {preview[idx]?.dimensions}
                     </li>
                   ))}
                 </ul>
-                {destination === 'existing' && uploadPcbCount === 1 && (
-                  <label className="compare-toggle">
-                    <input type="checkbox" checked={compareUpload} onChange={(e) => setCompareUpload(e.target.checked)} />
-                    Compare with current version
-                  </label>
+                {unknownBoardError && (
+                  <div className="inline-confirm" role="alert">
+                    <p>Confirm these files belong to the current board, or open them as a new board.</p>
+                    <div className="actions">
+                      <button type="button" className="primary" disabled={busy} onClick={() => onApply('upload', { files: uploadFiles, newBoard: false, confirmSameBoard: true, singleView: !uploadIsCompare })}>
+                        Add to this board
+                      </button>
+                      <button type="button" disabled={busy} onClick={() => onApply('upload', { files: uploadFiles, newBoard: true, confirmSameBoard: false, singleView: !uploadIsCompare })}>
+                        Open as new board
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {unrelatedError && (
+                  <div className="inline-confirm" role="alert">
+                    <p>This design does not match the current board. Existing comments and history will be preserved.</p>
+                    <div className="actions">
+                      <button type="button" className="primary" disabled={busy} onClick={() => onApply('upload', { files: uploadFiles, newBoard: true, confirmSameBoard: false, singleView: !uploadIsCompare })}>
+                        Open as new board
+                      </button>
+                    </div>
+                  </div>
                 )}
                 <div className="import-actions">
                   <button
                     className="primary"
-                    disabled={busy || validating || needsUploadDestination}
+                    disabled={busy || validating}
                     onClick={() =>
                       onApply('upload', {
                         files: uploadFiles,
-                        newBoard,
-                        confirmSameBoard: destination === 'existing',
+                        newBoard: false,
+                        confirmSameBoard: false,
                         singleView: !uploadIsCompare,
                       })
                     }
                   >
-                    {uploadIsCompare ? 'Compare files' : 'Open PCB'}
+                    {uploadIsCompare ? 'Compare PCBs' : 'Open PCB'}
                   </button>
-                  {needsUploadDestination && <small className="muted">Choose Add to this board or Create a new board.</small>}
                 </div>
               </div>
             )}
           </>
         )}
       </div>
-      {(data.comparisons?.length > 0 || data.revisions?.length > 0) && (
-        <div className="saved-sources">
-          {data.comparisons?.length > 0 && (
-            <details>
-              <summary>Saved comparisons ({data.comparisons.length})</summary>
-              {data.comparisons.map((row) => (
-                <p key={row.comparisonId}>
-                  <button
-                    disabled={busy || !row.available}
-                    onClick={() => onApply('select-comparison', { comparisonId: row.comparisonId })}
-                  >
-                    {row.available ? row.filenames?.join(' → ') || row.name || 'Fabrication' : 'Unavailable source'}
-                  </button>
-                </p>
-              ))}
-            </details>
-          )}
-          {data.revisions?.length > 0 && (
-            <details>
-              <summary>Saved versions ({data.revisions.length})</summary>
-              <div className="revision-pair pair-with-swap">
-                {['a', 'b'].map((slot) => (
-                  <label key={slot}>
-                    {slot === 'a' ? 'Before' : 'After'}
-                    <select
-                      aria-label={slot === 'a' ? 'Saved before version' : 'Saved after version'}
-                      value={revisionSlots[slot]}
-                      onChange={(e) => setRevisionSlots({ ...revisionSlots, [slot]: e.target.value })}
-                    >
-                      <option value="">None</option>
-                      {data.revisions.map((row) => (
-                        <option key={row.id} value={row.id} disabled={!row.available}>
-                          {row.name || 'Unavailable version'}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-                <button
-                  type="button"
-                  className="swap-btn"
-                  aria-label="Swap saved version order"
-                  title="Swap Before and After"
-                  disabled={busy || (!revisionSlots.a && !revisionSlots.b)}
-                  onClick={() => setRevisionSlots((prev) => ({ a: prev.b, b: prev.a }))}
-                >
-                  ⇄ Swap
-                </button>
-              </div>
-              {data.revisions.some((row) => row.legacy && [revisionSlots.a, revisionSlots.b].includes(row.id)) &&
-                revisionSlots.a &&
-                revisionSlots.b && (
-                  <label>
-                    <input type="checkbox" checked={confirmSaved} onChange={(e) => setConfirmSaved(e.target.checked)} />
-                    Confirm these earlier versions belong to the same board
-                  </label>
-                )}
-              <button
-                disabled={busy || (!revisionSlots.a && !revisionSlots.b) || (revisionSlots.a && revisionSlots.a === revisionSlots.b)}
-                onClick={() => onApply('select-revisions', { ...revisionSlots, confirmSameBoard: confirmSaved })}
-              >
-                {revisionSlots.a && revisionSlots.b ? 'Compare files' : 'Open PCB'}
-              </button>
-            </details>
-          )}
-        </div>
-      )}
-      {error && (
+      {error && !unrelatedError && !unknownBoardError && (
         <div className="notice error" role="alert">
           <p>{error}</p>
-          {unrelatedError && hasExistingBoard && destination !== 'new' && (
-            <button type="button" onClick={() => setDestination('new')}>
-              Create a new board instead
-            </button>
-          )}
         </div>
       )}
       {busy && <p role="status">{String(busy).length > 16 ? busy : 'Checking and saving files…'}</p>}
