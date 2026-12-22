@@ -36,7 +36,7 @@ test('a Confluence contract is version-bound and fails closed when the source be
   configure({canReadLibrary:false});
   assert.ok((await panel('release-context')).error);
 });
-test('a third revision gets fresh measured changes and importing the same source preserves registered metadata',async()=>{
+test('a third revision needs a new ticket and importing the same source preserves registered metadata',async()=>{
   reset();
   const { files } = await import('./forge-fixture.mjs');
   const first=(await panel('fixture-import')).data;
@@ -51,9 +51,8 @@ test('a third revision gets fresh measured changes and importing the same source
   const id='10199';
   files.set(id,bytes);issue.fields.attachment.push({id,filename:'PowerCtrl_RevC.kicad_pcb',size:bytes.length});
   const result=await panel('import',{a:first.selection.b,b:id,confirmSameBoard:true});
-  assert.ok(result.data);
+  assert.match(result.error,/immutable/);
   const next=(await panel('release-context')).data;
-  assert.equal(next.baseline,initial.current);assert.notEqual(next.current,initial.current);
-  assert.equal((await getRecord(next.current)).parent,initial.current);
-  assert.ok(next.changes.some(c=>c.ref==='J1'));
+  assert.equal(next.current,initial.current);
+  assert.deepEqual(await getRecord(initial.current),b);
 });

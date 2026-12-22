@@ -266,7 +266,7 @@ function paintView(ctx, props, pan, viewport, drawOverlay) {
     drawOverlay?.(camera);
     ctx.fillStyle = '#e2e8f0'; ctx.font = '12px sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillText(index === 0 ? 'Before' : 'After', 10, 10);
+    ctx.fillText(index === 0 ? 'Older' : 'Newer', 10, 10);
     ctx.restore();
   }
   ctx.fillStyle = '#64748b'; ctx.fillRect(pane.width, 0, 1, pane.height);

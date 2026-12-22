@@ -42,5 +42,5 @@ export async function uploadHardware(files, call, onProgress) {
     attached.push(await call('finish-upload', meta));
   }
   onProgress('Parsing Jira attachments…');
-  return call('append-upload', uploadSelection(attached));
+  return call('append-upload', uploadSelection(attached, true));
 }

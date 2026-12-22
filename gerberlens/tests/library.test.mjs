@@ -95,41 +95,17 @@ test('revoked Confluence access closes cached panel, project index, pins and all
   for (const tool of [api.summary, api.diff, api.health, api.pin, api.task])
     assert.equal((await tool(input, ctx)).code, 'SOURCE_UNAVAILABLE');
 });
-test('incrementally stacks separate mixed-source fabrication layers while preserving both revisions', async () => {
+test('registered mixed-source fabrication files cannot be replaced or cleared', async () => {
   const original = await data('importFromConfluence', selection);
-  for (const [id, name] of [
-    ['901', 'Power.GBL'],
-    ['902', 'Power.G1'],
-    ['903', 'Power.GTL'],
-    ['904', 'Power.G2'],
-  ]) {
-    assert.ok(fileLabel(name));
-    // A filename-only RS-274X export must not carry a contradictory X2 profile attribute.
-    const bytes = Buffer.from(libraryFiles.get('att13').bytes.toString().replace(/%TF\.FileFunction,[^*]+\*%/i, ''));
-    files.set(id, bytes);
-    issue.fields.attachment.push({ id, filename: name, size: bytes.length });
-    await data('append-upload', { art: id });
-  }
-  const result = await openReview(await data('append-upload', { art: '903' }));
-  assert.equal(result.selection.a, original.selection.a);
-  assert.equal(result.selection.b, original.selection.b);
-  assert.match(
-    (await panel('import', { expectedSelection: original.selection, art: [] })).error,
-    /review changed/,
-  );
-  assert.equal(result.diff.length, 4);
-  assert.deepEqual(
-    result.boards.art.layers.map((l) => l.layer),
-    ['Edge.Cuts', 'B.Cu', 'In1.Cu', 'F.Cu', 'In2.Cu'],
-  );
-  const changed = await data('importFromConfluence', { pageId: '71', gerberAttachmentIds: [] });
-  assert.equal(changed.selection.art.length, 4);
-  assert.equal(changed.selection.b, original.selection.b);
-  await data('clear-review');
-  assert.equal((await data('hub', {}, true)).boards.length, 0);
-  assert.equal((await api.summary(input, ctx)).code, 'IMPORT_REQUIRED');
-  assert.equal(files.size, 4);
-  assert.equal(libraryFiles.size, 3);
+  const bytes = Buffer.from(libraryFiles.get('att13').bytes);
+  files.set('901', bytes);
+  issue.fields.attachment.push({id:'901',filename:'Power.GBL',size:bytes.length});
+  assert.match((await panel('append-upload',{art:'901'})).error,/immutable/);
+  assert.match((await panel('importFromConfluence',{pageId:'71',gerberAttachmentIds:[]})).error,/immutable/);
+  assert.match((await panel('clear-review')).error,/immutable/);
+  const current = await data('panel');
+  assert.deepEqual(current.selection,original.selection);
+  assert.equal((await data('hub',{},true)).boards.length,1);
 });
 test('four bounded invoke workers finish out of order and recreate exact bytes in Jira', async () => {
   const src = await readFile(new URL('../samples/PowerCtrl_RevA.kicad_pcb', import.meta.url));

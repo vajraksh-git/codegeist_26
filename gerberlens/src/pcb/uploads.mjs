@@ -19,12 +19,12 @@ export function validateUpload({ name, size }) {
     );
 }
 // Explicit Rev A/B filenames take precedence over picker order. A single board opens by itself.
-export function uploadSelection(files) {
+export function uploadSelection(files, explicitOrder = false) {
   const pcb = files.filter((f) => PCB_FILE.test(f.name));
   if (pcb.length > 2) throw Error('Choose up to two KiCad revisions per review.');
   const art = files.filter((f) => !PCB_FILE.test(f.name));
   if (art.length > 32) throw Error('Choose up to 32 fabrication files per review.');
-  if (pcb.length === 2 && /rev[ _.-]*b\b/i.test(pcb[0].name) && /rev[ _.-]*a\b/i.test(pcb[1].name))
+  if (!explicitOrder && pcb.length === 2 && /rev[ _.-]*b\b/i.test(pcb[0].name) && /rev[ _.-]*a\b/i.test(pcb[1].name))
     pcb.reverse();
   return {
     ...(pcb[0] ? { a: pcb[0].id } : {}),

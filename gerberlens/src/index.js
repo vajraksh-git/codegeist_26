@@ -644,6 +644,10 @@ for (const name of ['import', 'append-upload', 'importFromConfluence', 'clear-re
     editReview(issue, client, async () => {
       const activeMeta=await kvs.get('project:'+issue.fields.project.id+':'+issue.id);
       if(input.expectedComparison && !sameComparison(input.expectedComparison,comparisonOf(activeMeta))) throw Error('The revision comparison changed. Reopen Import.');
+      const home=await kvs.get('board-home:'+issue.id);
+      const existingBoard=activeMeta?.boardId || home?.id;
+      const lockedMessage='Registered PCB files are immutable. Use a new Jira ticket for a new design.';
+      if(existingBoard && (input.newBoard || name==='clear-review')) throw Error(lockedMessage);
       if (name === 'clear-review') {
         const empty = { cleared: true };
         const transaction=kvs.transact();
@@ -699,20 +703,18 @@ for (const name of ['import', 'append-upload', 'importFromConfluence', 'clear-re
       library = library.filter((f) => selectedIds.has(f.id));
       const result = await importAttachments(client, [...files, ...library], selection);
       const ids=sourceIds(result.sources);
-      if(ids.a && ids.a===ids.b) throw Error('Baseline and candidate must have different revision content.');
-      const home=await kvs.get('board-home:'+issue.id);
-      const existingBoard=activeMeta?.boardId || home?.id;
-      if(existingBoard && !input.newBoard) {
-        const registered=await revisionsFor(issue,existingBoard);
-        const known=new Set(registered.map(r=>r.id));
-        const family=name=>String(name||'').replace(/\.kicad_pcb$/i,'').replace(/[_ .-]+rev[_ .-]*[a-z0-9]+$/i,'').toLowerCase();
-        const families=new Set(registered.map(r=>family(r.name)));
-        const selected=['a','b'].filter(slot=>ids[slot]);
-        const unknown=selected.filter(slot=>!known.has(ids[slot]));
-        if(registered.length && unknown.length && !selected.some(slot=>known.has(ids[slot]) || families.has(family(result.boards[slot].name))))
-          throw Error('This design is unrelated to the selected board. Choose Create new board in Import.');
-        if((registered.length || activeMeta?.ids?.art) && unknown.length && input.confirmSameBoard!==true && input.confirmPair!==true)
-          throw Error('Confirm the new revision belongs to this board, or choose Create new board.');
+      if(ids.a && ids.a===ids.b) throw Error('Older and Newer must have different revision content.');
+      if(existingBoard) {
+        // Current sources may be reordered, but importing a different byte set
+        // would replace the ticket's registered design. Historical selections
+        // are reopened through the existing permission-checked history resolver.
+        const keys = value => [value?.a, value?.b].filter(Boolean).sort();
+        const artwork = value => [value?.art || []].flat().sort();
+        if(!activeMeta?.ids ||
+          JSON.stringify(keys(ids)) !== JSON.stringify(keys(activeMeta.ids)) ||
+          (ids.art || null) !== (activeMeta.ids.art || null) ||
+          JSON.stringify(keys(result.selection)) !== JSON.stringify(keys(activeMeta.selection)) ||
+          JSON.stringify(artwork(result.selection)) !== JSON.stringify(artwork(activeMeta.selection))) throw Error(lockedMessage);
       }
       if (result.boards.a && result.boards.b) {
         const old = new Set(result.boards.a.components.map(c=>c.ref));

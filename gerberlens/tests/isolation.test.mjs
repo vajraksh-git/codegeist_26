@@ -132,23 +132,13 @@ test('ordered comparisons isolate comments and tasks, preserve legacy work and e
   assert.ok(restored.reviewTasks.some(w=>w.key===task.key));assert.ok(restored.reviewTasks.some(w=>w.key===linked.key));
   assert.equal(tasks.length,1);assert.equal((await success('panel')).pins[0].note,'Forward only');
 });
-test('adding Rev C preserves earlier revisions; unrelated designs require explicit new board and can reopen original',async()=>{
+test('registered ticket sources cannot be replaced or rebound, even with confirmation',async()=>{
   reset();const first=await success('fixture-import');const forward=identityOf(first);
   const id=await fixtureFile(issue,'992','PowerCtrl_RevC.kicad_pcb',bytes=>Buffer.from(bytes.toString().replace('(at 11.5 24)','(at 12 24)')));
-  assert.match((await panel('append-upload',{a:id,expectedComparison:forward})).error,/Confirm/);
-  const third=await success('append-upload',{a:id,expectedComparison:forward,confirmSameBoard:true});
-  assert.equal(third.ids.a,forward.b);assert.notEqual(third.ids.b,forward.b);assert.equal(third.boardId,forward.boardId);
-  assert.equal(third.revisions.length,3);
-  const single=await success('select-revisions',{a:forward.a,expectedComparison:identityOf(third)});
-  assert.equal(single.ids.a,forward.a);assert.equal(single.ids.b,undefined);
-  const newFile=await fixtureFile(issue,'993','MotorFixture_RevA.kicad_pcb',bytes=>Buffer.from(bytes.toString().replace('4.7k','8.2k')));
-  assert.match((await panel('import',{a:newFile,b:'',art:[],confirmSameBoard:true,expectedComparison:identityOf(single)})).error,/new board/);
-  const unrelated=await success('import',{a:newFile,b:'',newBoard:true,expectedComparison:identityOf(single)});
-  assert.notEqual(unrelated.boardId,forward.boardId);assert.equal(unrelated.revisions.length,1);assert.equal(unrelated.pins.length,0);
-  const saved=third.comparisons.find(c=>c.comparison.a===forward.a&&c.comparison.b===forward.b);
-  const reopened=await success('select-comparison',{comparisonId:saved.comparisonId,expectedComparison:identityOf(unrelated)});
-  assert.deepEqual(identityOf(reopened),forward);assert.equal(reopened.revisions.length,3);
-  assert.equal((await panel('live',{expectedComparison:identityOf(third)})).data.changed,true);
+  assert.match((await panel('append-upload',{a:id,expectedComparison:forward,confirmSameBoard:true})).error,/immutable/);
+  assert.match((await panel('import',{a:id,b:'',newBoard:true,expectedComparison:forward})).error,/immutable/);
+  assert.match((await panel('clear-review')).error,/immutable/);
+  assert.deepEqual(identityOf(await success('panel')),forward);
 });
 test('PD-7 and PD-9 independent boards with overlapping refs never share comments or Jira work',async()=>{
   reset();const {additionalIssues,api,ctx}=await import('./forge-fixture.mjs');
@@ -189,19 +179,18 @@ test('pre-history active metadata and exact legacy work survive migration; chang
   const reopened=await success('select-comparison',{comparisonId:savedId,expectedComparison:identityOf(next)});
   assert.deepEqual(identityOf(reopened),forward);
   assert.ok((await success('live',{expectedComparison:forward})).reviewTasks.some(task=>task.key==='HW-2'));
-  const duplicate=await success('import',{a:first.selection.a,b:first.selection.b,newBoard:true,expectedComparison:forward});
-  assert.notEqual(duplicate.boardId,first.boardId);assert.deepEqual(duplicate.ids.a,first.ids.a);
-  assert.equal((await success('live',{expectedComparison:identityOf(duplicate)})).reviewTasks.length,0);
+  assert.match((await panel('import',{a:first.selection.a,b:first.selection.b,newBoard:true,expectedComparison:forward})).error,/immutable/);
+  assert.deepEqual(identityOf(await success('panel')),forward);
 });
 
-test('file selection preview parses but does not replace the active board; optional single-file open preserves history',async()=>{
+test('file selection preview parses without replacing a registered board',async()=>{
   reset();const before=await success('fixture-import'),identity=identityOf(before);
   const preview=await success('preview-selection',{selection:{a:before.selection.a}});
   assert.equal(preview.files[0].format,'kicad');assert.ok(preview.files[0].components>0);assert.equal(preview.changes,0);
   assert.deepEqual(identityOf(await success('panel')),identity);
   const id=await fixtureFile(issue,'994','PowerCtrl_RevC.kicad_pcb',bytes=>Buffer.from(bytes.toString().replace('(at 11.5 24)','(at 12 24)')));
-  const opened=await success('append-upload',{a:id,singleView:true,confirmSameBoard:true,expectedComparison:identity});
-  assert.equal(opened.ids.b,undefined);assert.equal(opened.boardId,before.boardId);assert.equal(opened.comparisons.length,2);
+  assert.match((await panel('append-upload',{a:id,singleView:true,confirmSameBoard:true,expectedComparison:identity})).error,/immutable/);
+  assert.deepEqual(identityOf(await success('panel')),identity);
 });
 
 
