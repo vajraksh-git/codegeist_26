@@ -3,6 +3,7 @@ import gerberParser from 'gerber-parser';
 import gerberPlotter from 'gerber-plotter';
 import {odbEntry,parseOdbArchive} from './odb.mjs';
 import { layerKind } from './layers.mjs';
+import {MODEL_FORMATS,resolveModelReference,encodeAsset} from './model-assets.mjs';
 import { bounds, parseKiCad } from './kicad.mjs';
 
 const createGerberParser = typeof gerberParser === 'function' ? gerberParser : gerberParser?.default;
@@ -83,20 +84,42 @@ export async function parseFile(name, bytes) {
   if (isBoard(name)) return parseKiCad(new TextDecoder().decode(bytes), name);
   let entries;
   if (/\.zip$/i.test(name)) {
-    let total = 0, count = 0, archiveEntries = 0;
+    let total = 0, archiveEntries = 0, modelTotal=0, models=0;
+    const skippedModels=[],seenEntries=new Set();
     entries = Object.entries(
       unzipSync(bytes, {
         filter: (entry) => {
           if (++archiveEntries > 512) throw Error('ZIP contains too many entries.');
-          if (entry.name.startsWith('__MACOSX/') || (!isArtwork(entry.name)&&!odbEntry(entry.name))) return false;
+          if (entry.name.startsWith('__MACOSX/') || (!isArtwork(entry.name)&&!odbEntry(entry.name)&&!isBoard(entry.name)&&!MODEL_FORMATS.test(entry.name))) return false;
           if(entry.name.includes('\\')||entry.name.startsWith('/')||entry.name.split('/').includes('..')||/^[A-Za-z]:/.test(entry.name))throw Error('Unsafe archive entry path.');
+          if(seenEntries.has(entry.name))throw Error('Duplicate archive entry path.');
+          seenEntries.add(entry.name);
+          if(MODEL_FORMATS.test(entry.name)){
+            if(entry.originalSize>2*1024*1024||modelTotal+entry.originalSize>6*1024*1024||models>=64){skippedModels.push(entry.name);return false;}
+            modelTotal+=entry.originalSize;models++;
+          }
           total += entry.originalSize;
-          if (++count > 33 || total > MAX_FILE)
-            throw Error('A ZIP may contain up to 32 Gerber layers totalling 12 MiB.');
+          if(total>MAX_FILE)throw Error('Extracted design data exceeds 12 MiB.');
           return true;
         },
       }),
     );
+    const pcbEntries=entries.filter(([path])=>isBoard(path));
+    if(pcbEntries.length>1)throw Error('A KiCad ZIP must contain exactly one PCB document.');
+    if(pcbEntries.length===1){
+      const [pcbPath,data]=pcbEntries[0],board=parseKiCad(new TextDecoder().decode(data),name);
+      const assets=entries.filter(([path])=>MODEL_FORMATS.test(path)),paths=assets.map(([path])=>path);
+      const referenced=new Set();
+      for(const component of board.components)for(const model of component.models||[]){
+        if(model.status==='invalid'||model.status==='hidden')continue;
+        Object.assign(model,resolveModelReference(model.path,pcbPath,paths));
+        if(model.assetPath)referenced.add(model.assetPath);
+      }
+      board.modelAssets=assets.filter(([path])=>referenced.has(path)).map(([path,data])=>({path,format:path.split('.').at(-1).toLowerCase(),data:encodeAsset(data)}));
+      if(skippedModels.length)board.warnings.push(skippedModels.length+' model assets omitted by preview size/count limits.');
+      return board;
+    }
+    entries=entries.filter(([path])=>isArtwork(path)||odbEntry(path));
   } else if (isArtwork(name)) entries = [[name, bytes]];
   else throw Error('Unsupported hardware file: ' + name);
   if (!entries.length) throw Error('No supported fabrication layers in ' + name);

@@ -72,14 +72,14 @@ export async function importAttachments(client, files, input, { includeModels = 
       originals = [];
     for (const id of ids) {
       const file = files.find((f) => f.id === id);
-      if (!file || isBoard(file.name) !== (slot !== 'art'))
+      if (!file || (!/\.zip$/i.test(file.name)&&isBoard(file.name)!==(slot!=='art')))
         throw Error('Choose a valid issue attachment for each slot.');
       if (Object.values(selection).flat().includes(id))
         throw Error('Choose different attachments for Rev A and Rev B.');
       sourceBytes += file.size;
       if (sourceBytes > 24 * 1024 * 1024) throw Error('Select up to 24 MiB of attachments per review.');
       const bytes = file.pageId ? await readLibraryFile(client, file) : await readAttachment(client, file);
-      if (includeModels) parts.push(await parseFile(file.name, bytes));
+      if (includeModels) {const model=await parseFile(file.name,bytes);if((model.format==='kicad')!==(slot!=='art'))throw Error('Choose a PCB document for Older/Newer or fabrication artwork for the fabrication slot.');parts.push(model);}
       originals.push({ name: file.name, data: bytes.toString('base64') });
     }
     if (includeModels) boards[slot] = slot === 'art' ? combineArtwork(parts) : parts[0];

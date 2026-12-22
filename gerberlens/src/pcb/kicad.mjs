@@ -140,6 +140,9 @@ export function bounds(points) {
 export function parseKiCad(source, name) {
   const root = parseSExpression(source.replace(/^\uFEFF/, ''),'kicad_pcb');
   const nets = new Map(children(root, 'net').map((n) => [n[1], n[2]]));
+  const declaredLayers=(child(root,'layers')||[]).filter(Array.isArray).map(n=>n[1]);
+  const optionalNumber=node=>{if(!node)return null;const n=Number(node[1]);return Number.isFinite(n)?n:null;};
+  const globalMaskMargin=optionalNumber(child(child(root,'setup'),'pad_to_mask_clearance'));
   const copperLayers = (child(root, 'layers') || []).filter(n => Array.isArray(n) && /\.Cu$/.test(n[1])).map(n => n[1]);
   if (!copperLayers.length) copperLayers.push('F.Cu', 'B.Cu');
   const netName = (node) => {
@@ -149,6 +152,7 @@ export function parseKiCad(source, name) {
   };
   const graphics = [],
     components = [],
+    silkText = [],
     seen = new Set(),
     warnings = new Set();
   const addGraphic = (n, transform) => {
@@ -156,6 +160,19 @@ export function parseKiCad(source, name) {
     if (shape) graphics.push({ ...shape, net: netName(n) });
     else if (value(n, 'layer') === 'Edge.Cuts') throw Error('Unsupported Edge.Cuts primitive ' + n[0] + '.');
   };
+  function addSilkText(node,transform=point=>point){
+    const layer=value(node,'layer');
+    if(!['F.SilkS','B.SilkS'].includes(layer)||node.includes('hide')||child(node,'hide')||value(child(node,'effects'),'hide')==='yes')return;
+    const at=child(node,'at'),size=child(child(child(node,'effects'),'font'),'size');
+    if(!at||!size||silkText.length>=20000)return;
+    try{
+      const label=node[0]==='gr_text'?node[1]:node[2];
+      if(typeof label!=='string'||label.includes('$'+'{'))return;
+      const [w,h]=xy(size),justify=child(child(node,'effects'),'justify')||[];
+      if(w<=0||h<=0)return;
+      silkText.push({text:label.slice(0,256),point:transform(xy(at)),angle:number(at[3]||0),size:[w,h],layer,mirror:justify.includes('mirror'),align:justify.includes('left')?'left':justify.includes('right')?'right':'center'});
+    }catch{warnings.add('Invalid silkscreen text omitted.');}
+  }
   for (const n of root.filter(Array.isArray)) {
     if (n[0] === 'footprint' || n[0] === 'module') {
       const property = (key) =>
@@ -172,6 +189,7 @@ export function parseKiCad(source, name) {
       ];
       for (const s of n.filter(Array.isArray))
         if (/^fp_(line|rect|circle|poly|arc|curve)$/.test(s[0])) addGraphic(s, world);
+        else if(['fp_text','property'].includes(s[0]))addSilkText(s,world);
       if (!ref || seen.has(ref.toUpperCase()))
         throw Error('Missing or duplicate footprint reference: ' + (ref || n[1]));
       seen.add(ref.toUpperCase());
@@ -198,7 +216,17 @@ export function parseKiCad(source, name) {
           drill,
           drillHeight: hole?.[1] === 'oval' ? number(hole[3]) : drill,
           drillOffset: child(hole, 'offset') ? xy(child(hole, 'offset')) : [0, 0],
+          solderMaskMargin:optionalNumber(child(p,'solder_mask_margin'))??optionalNumber(child(n,'solder_mask_margin'))??globalMaskMargin,
         };
+      });
+      const models=children(n,'model').map(model=>{
+        try {
+          const vector=(tag,defaults)=>{const xyz=child(child(model,tag),'xyz');return xyz?[number(xyz[1]),number(xyz[2]),number(xyz[3])]:defaults;};
+          const offset=child(model,'offset')?vector('offset',[0,0,0]):vector('at',[0,0,0]).map(n=>n*25.4);
+          const scale=vector('scale',[1,1,1]),rotation=vector('rotate',[0,0,0]);
+          if(scale.some(n=>n===0||Math.abs(n)>100)||offset.some(n=>Math.abs(n)>1000))throw Error('Model transform exceeds preview limits.');
+          return {path:model[1],offset,scale,rotation,...(model.includes('hide')||child(model,'hide')?{status:'hidden'}:{})};
+        }catch{warnings.add(ref+': invalid model transform omitted.');return {path:model[1],status:'invalid'};}
       });
       components.push({
         ref,
@@ -210,6 +238,7 @@ export function parseKiCad(source, name) {
         rotation,
         layer: value(n, 'layer'),
         pads,
+        ...(models.length?{models}:{}),
       });
     } else if (/^gr_(line|rect|circle|poly|arc|curve)$/.test(n[0]) || ['segment', 'arc'].includes(n[0]))
       addGraphic(n);
@@ -245,5 +274,5 @@ export function parseKiCad(source, name) {
     return {name:layer[1],type:value(layer,'type',null),material:value(layer,'material',null),
       thickness:raw!==null&&Number.isFinite(Number(raw))&&Number(raw)>=0?Number(raw):null};
   });
-  return { name, format: 'kicad', bounds: box, components, graphics, copperLayers, thickness, stackup, warnings: [...warnings] };
+  return { name, format: 'kicad', bounds: box, components, graphics, silkText, copperLayers, declaredLayers, thickness, stackup, warnings: [...warnings] };
 }

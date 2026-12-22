@@ -4,12 +4,12 @@ function encode(bytes) {
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(binary);
 }
-export async function uploadHardware(files, call, onProgress) {
+export async function uploadHardware(files, call, onProgress, formats=[]) {
   if (!files.length) throw Error('Select at least one hardware file.');
   files.forEach(validateUpload);
-  uploadSelection(files); // Check the full batch before writing the first attachment.
+  uploadSelection(files.map((file,i)=>({name:file.name,format:formats[i]}))); // Check the full batch before writing the first attachment.
   const attached = [];
-  for (const file of files) {
+  for (const [fileIndex,file] of files.entries()) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const meta = {
@@ -39,7 +39,7 @@ export async function uploadHardware(files, call, onProgress) {
     }
     await Promise.all(Array.from({ length: Math.min(4, count) }, worker));
     if (failure) throw failure;
-    attached.push(await call('finish-upload', meta));
+    attached.push({...await call('finish-upload',meta),format:formats[fileIndex]});
   }
   onProgress('Parsing Jira attachments…');
   return call('append-upload', uploadSelection(attached, true));

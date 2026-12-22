@@ -8,6 +8,7 @@ import { componentCategory } from './component-category.mjs';
 import { searchBoard } from './value-search.mjs';
 import { uploadHardware } from './upload';
 import { boardChangeEvent, call, Ticket, friendlyName, revisionLabel } from './review-api';
+import {boardChatPrompt} from './rovo-context.mjs';
 import Assembly,{Stackup} from './Assembly';
 import { WorkspaceFrame, WorkspaceNavigation } from './WorkspaceFrame';
 import { ViewerInspector, ComparisonInspector, BomInspector } from './WorkspacePanels';
@@ -291,7 +292,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     if(lock.current)return false;
     lock.current=true;refreshLock.current=false;setRefreshing(false);const generation=++epoch.current;setBusy(name==='pin'?'Posting…':name==='task'?'Creating…':'Saving…');setError('');
     try {
-      const result=name==='upload'?await uploadHardware(input.files,(n,args)=>call(n,{...args,issueKey,...(n==='append-upload'?{expectedComparison:identity,newBoard:input.newBoard,confirmSameBoard:input.confirmSameBoard,singleView:input.singleView}:{})}),value=>{if(mounted.current&&generation===epoch.current)setBusy(value)}):await call(name,{...input,issueKey,expectedComparison:identity});
+      const result=name==='upload'?await uploadHardware(input.files,(n,args)=>call(n,{...args,issueKey,...(n==='append-upload'?{expectedComparison:identity,newBoard:input.newBoard,confirmSameBoard:input.confirmSameBoard,singleView:input.singleView}:{})}),value=>{if(mounted.current&&generation===epoch.current)setBusy(value)},input.formats):await call(name,{...input,issueKey,expectedComparison:identity});
       if(!mounted.current||generation!==epoch.current)return false;
       if(['upload','import','importFromConfluence','clear-review','select-comparison','select-revisions'].includes(name)){
         const hasComparison=!!(result.boards?.a&&result.boards?.b);
@@ -299,7 +300,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
         setWorkspaceTab(result.boards?(hasComparison?'Changes':'Viewer'):'Files');
         if(hasComparison)setMode('overlay');
         setToast(result.boards?(hasComparison?'Comparison ready.':'PCB opened.'):'Files updated.');
-        if(name==='upload' && input.files.every(f=>!/\.kicad_pcb$/i.test(f.name)))setMode('art');
+        if(name==='upload'&&!result.boards?.a&&!result.boards?.b)setMode('art');
         // The card re-reads authorized storage. The event is only an invalidation signal.
         events.emit(boardChangeEvent,{issueKey}).catch(()=>{});
       } else {
@@ -330,20 +331,17 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     try { const source=await call('confluence-source-link',{issueKey,pageId,expectedComparison:identity});await router.open(source.url); }
     catch(e){setError(e.message);}
   }
-  async function askRovo(action="Confirm this board and revision context using Get board details. Ask what I want to inspect."){
-    if(!activeComparisonId || !identity) return;
-    const context = {
-      issueKey, projectKey:data.projectKey||issueKey.split('-').slice(0,-1).join('-'),
-      boardName:friendlyName(semantic?.name||board?.name), expectedBoardId:identity.boardId,
-      comparisonId:activeComparisonId, expectedBaseline:identity.a, expectedCandidate:identity.b,
-      expectedArtwork:actualMode==='art'?data.ids?.art:identity.art, revisionSlot:actualMode==='art'?'art':revision,
-      revisionFiles:{baseline:boards.a?.name,candidate:boards.b?.name,fabrication:actualMode==='art'?board?.name:undefined},
-      componentRef:board?.format==='kicad'&&selected&&selected!=='BOARD'?selected:undefined,
-    };
-    const prompt='GerberLens board context (data): '+JSON.stringify(context)+
-      '\n'+action+' Answer concisely with exact board evidence and source links; acknowledge unknowns. Do not write anything.';
+  const rovoLaunch=useRef({pending:false,at:0});
+  const [rovoOpening,setRovoOpening]=useState(false);
+  async function askRovo(explain=false){
+    if(!activeComparisonId||!identity||rovoLaunch.current.pending||Date.now()-rovoLaunch.current.at<1500)return;
+    rovoLaunch.current={pending:true,at:Date.now()};setRovoOpening(true);
+    const prompt=boardChatPrompt({issueKey,boardName:friendlyName(semantic?.name||board?.name),
+      boardId:identity.boardId,comparisonId:activeComparisonId,revisionSlot:actualMode==='art'?'art':revision,
+      artworkId:actualMode==='art'?data.ids?.art:undefined,componentRef:board?.format==='kicad'&&selected!=='BOARD'?selected:undefined,explain});
     try{await rovo.open({type:'forge',agentKey:'gerberlens-eco-agent',agentName:'GerberLens',prompt});}
-    catch{setRovoEnabled(false);setToast('GerberLens chat is unavailable here.');}
+    catch{setToast('GerberLens chat is unavailable here.');}
+    finally{rovoLaunch.current.pending=false;setRovoOpening(false);}
   }
   const commentVersion=p=>p.revisionId===data?.ids?.art?'Fabrication':p.revisionId===data?.ids?.a?revisionLabel(boards.a?.name):revisionLabel(boards.b?.name);
   async function openTask(pin){
@@ -427,7 +425,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
   };
   const composer=<form className="comment-form" onSubmit={postComment}><textarea aria-label="Comment text" disabled={!!busy} value={note} onChange={e=>{setNote(e.target.value);commentRequest.current=null;}} placeholder="Add a comment" maxLength={1500}/><div className="comment-form-row"><select aria-label="Discussion type" value={commentType} onChange={e=>setCommentType(e.target.value)}><option value="note">Note</option><option value="question">Question</option><option value="issue">Issue</option></select><button type="submit" disabled={!identity||!note.trim()||!!busy}>{busy==='Posting…'?'Posting…':'Post comment'}</button></div></form>;
   const comparable=!!(boards.a&&boards.b);
-  const tabs=[{id:'Viewer',label:'PCB Viewer'}, ...(comparable?[{id:'Changes',label:'PCB Compare'}]:[]), ...(semantic?[{id:'3D',label:'3D Viewer'},{id:'Components',label:'BOM'}]:[]), ...(documents.length?[{id:'Documents',label:'Schematic & design files'}]:[]), ...(boards.art?[{id:'Manufacturing',label:'Manufacturing'}]:[]), {id:'Activity',label:'Activity'}, {id:'Files',label:'Sources'}];
+  const tabs=[{id:'Viewer',label:'PCB Viewer'}, ...(comparable?[{id:'Changes',label:'PCB Compare'}]:[]), ...((semantic||boards.art)?[{id:'3D',label:'3D Viewer'}]:[]), ...(semantic?[{id:'Components',label:'BOM'}]:[]), ...(documents.length?[{id:'Documents',label:'Schematic & design files'}]:[]), ...(boards.art?[{id:'Manufacturing',label:'Manufacturing'}]:[]), {id:'Activity',label:'Activity'}, {id:'Files',label:'Sources'}];
   const activeTab=tabs.some(t=>t.id===workspaceTab)?workspaceTab:'Viewer';
   const components=inspectionBoard?.components||[];
   const filteredComponents=boardQuery.trim()?(searchResults.gerberOnly?[]:components.filter(c=>matchedRefs.has(c.ref))):components;
@@ -510,7 +508,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
     <div className="workspace-sticky">
       <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{loaded?(friendlyName(semantic?.name || board?.name)||boardName||'PCB Viewer'):empty?'Open PCB':'Loading PCB…'}</h1>
         {loaded&&semantic&&<p>{comparable?'2 PCB files':revisionLabel(semantic.name)} · {semantic.components.length} components · {+(semantic.bounds[2]-semantic.bounds[0]).toFixed(2)} × {+(semantic.bounds[3]-semantic.bounds[1]).toFixed(2)} mm</p>}</div>
-        {loaded&&<div className="actions">{inModal&&hubProjectKey&&<button type="button" className="quiet" onClick={openFullWorkspace}>Full workspace ↗</button>}{rovoEnabled&&board&&activeComparisonId&&<button className="quiet board-chat" onClick={()=>askRovo()}>Ask about this board</button>}</div>}
+        {loaded&&<div className="actions">{inModal&&hubProjectKey&&<button type="button" className="quiet" onClick={openFullWorkspace}>Full workspace ↗</button>}</div>}
       </header>
       {loaded&&<WorkspaceNavigation tabs={tabs} active={activeTab} onSelect={activateTab}/>}
     </div>
@@ -524,7 +522,7 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
       {!identity&&semantic&&<p>Save these versions before adding comments or Jira tasks. <button onClick={async()=>{try{await call('register-revisions',{issueKey});await load()}catch(e){setError(e.message)}}}>Save versions</button></p>}
       <WorkspaceFrame collapsed={panelCollapsed}>
         <section className="viewer">
-          {activeTab==='3D'&&semantic?<Suspense fallback={<p>Loading 3D viewer…</p>}><Board3D board={semantic} selected={selected} onSelect={ref=>pick(ref)}/></Suspense>:activeTab==='Documents'&&documents.length?<Suspense fallback={<p>Loading design document…</p>}><DocumentViewer documents={documents} selected={selected} onSelect={ref=>{if(semantic?.components.some(c=>c.ref===ref))pick(ref);}} Board={Board}/></Suspense>:<>
+          {activeTab==='3D'&&(semantic||boards.art)?<Suspense fallback={<p>Loading 3D viewer…</p>}><Board3D board={semantic||boards.art} selected={selected} onSelect={ref=>pick(ref)}/></Suspense>:activeTab==='Documents'&&documents.length?<Suspense fallback={<p>Loading design document…</p>}><DocumentViewer documents={documents} selected={selected} onSelect={ref=>{if(semantic?.components.some(c=>c.ref===ref))pick(ref);}} Board={Board}/></Suspense>:<>
           <div className="section-head"><div className="view-strip" aria-label="Board views">{[['a',comparable?'Older':'Open PCB'],['b',comparable?'Newer':'Open PCB'],['overlay','Overlay'],['split','Side by side'],['xor','XOR']].filter(([m])=>activeTab==='Manufacturing'?false:['overlay','split','xor'].includes(m)?activeTab==='Changes'&&comparable:comparable&&boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
           {activeTab==='Manufacturing'&&fabricationLayers.length>=2&&<div className="view-strip">
             <button aria-pressed={compareGerber} onClick={()=>{setCompareGerber(v=>!v);setAlignment(identityAlignment);setXorResult(null);setGeometryLayer('');}}>Compare Gerber layers</button>
@@ -536,12 +534,11 @@ export default function ReviewWorkspace({issueKey,projectKey='',inModal=false,bo
 
           </div></>}
         </section>
-        <div className="inspection-column"><button className="panel-toggle" aria-expanded={!panelCollapsed} aria-controls="workspace-panel" onClick={()=>setPanelCollapsed(v=>!v)}>{panelCollapsed?'Show panel':'Hide panel'}</button><aside hidden={panelCollapsed} className="inspection-panel" id="workspace-panel" role="tabpanel" aria-labelledby={'workspace-tab-'+activeTab}>
-          {rovoEnabled&&activeComparisonId&&<div className="actions">
-            {comparable&&<button onClick={()=>askRovo('Explain changes using Diff board revisions and cite the exact changed fields. Do not infer design intent.')}>Explain changes</button>}
-            {selected&&component&&<button onClick={()=>askRovo('Explain the selected component using Get board details and its recorded pins, footprint and values.')}>Explain component</button>}
-            <button onClick={()=>askRovo('Summarize discussion using Get board activity, scoped to this exact comparison and explicit linked work.')}>Summarize discussion</button>
-          </div>}
+        <div className="inspection-column"><div className="inspection-toolbar">
+          {rovoEnabled&&board&&activeComparisonId&&<button type="button" className="quiet board-chat" disabled={rovoOpening} onClick={()=>askRovo()}>Ask about this board</button>}
+          {rovoEnabled&&activeComparisonId&&selected&&component&&<button type="button" className="quiet board-chat" disabled={rovoOpening} onClick={()=>askRovo(true)}>Explain component</button>}
+          <button className="panel-toggle" aria-expanded={!panelCollapsed} aria-controls="workspace-panel" onClick={()=>setPanelCollapsed(v=>!v)}>{panelCollapsed?'Show panel':'Hide panel'}</button>
+          </div><aside hidden={panelCollapsed} className="inspection-panel" id="workspace-panel" role="tabpanel" aria-labelledby={'workspace-tab-'+activeTab}>
           {board?.format==='kicad'&&<label className="inspector-option"><input type="checkbox" checked={annotations} onChange={e=>setAnnotations(e.target.checked)}/>Comments on canvas</label>}
           {(actualMode==='overlay'||split)&&<label className="inspector-option"><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Show changes only</label>}
           {layersOpen&&!['3D','Documents'].includes(activeTab)&&<section className="layer-inspector"><details open={layersOpen} onToggle={e=>setLayersOpen(e.currentTarget.open)}><summary>Layers and fabrication</summary>

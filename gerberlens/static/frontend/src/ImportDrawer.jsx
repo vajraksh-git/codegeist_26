@@ -15,7 +15,7 @@ function FileChoices({ files, current, library, kind, pageId, onApply, busy, err
       [...files, ...library.filter((f) => [active.a, active.b].includes(f.id))].map((f) => [f.id, f]),
     ).values(),
   ];
-  const boards = choices.filter((f) => PCB_FILE.test(f.name));
+  const boards = choices.filter((f) => PCB_FILE.test(f.name)||/\.zip$/i.test(f.name));
   const artwork = files.filter((f) => !PCB_FILE.test(f.name));
   const [slots, setSlots] = useState({ a: active.a || '', b: active.b || '' });
   const [artworkSlot,setArtworkSlot] = useState('');
@@ -372,22 +372,24 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
     const selection = Array.from(files), generation = ++previewGeneration.current;
     setUploadFiles([]); setPreview([]); setUploadError(''); setValidating(true);
     try {
-      selection.forEach(validateUpload); uploadSelection(selection);
+      selection.forEach(validateUpload);
       const { parseFile } = await import('../../../src/pcb/import.mjs');
       const results = [];
       for (const file of selection) {
         const board = await parseFile(file.name, new Uint8Array(await file.arrayBuffer()));
         results.push({
           name: file.name,
+          format:board.format,
           summary: board.format === 'kicad' ? board.components.length + ' components' : board.layers.length + ' layer(s)',
           dimensions: (board.bounds[2] - board.bounds[0]).toFixed(1) + ' × ' + (board.bounds[3] - board.bounds[1]).toFixed(1) + ' mm',
         });
       }
+      uploadSelection(results);
       if (generation === previewGeneration.current) { setUploadFiles(selection); setPreview(results); }
     } catch (e) { if (generation === previewGeneration.current) setUploadError(e.message); }
     finally { if (generation === previewGeneration.current) setValidating(false); }
   };
-  const uploadPcbFiles = uploadFiles.filter((f) => PCB_FILE.test(f.name));
+  const uploadPcbFiles = uploadFiles.filter((f,i) => preview[i]?.format==='kicad');
 
   const uploadIsCompare = uploadPcbFiles.length === 2;
   function swapUploadOrder() {
@@ -498,8 +500,8 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
                 <ul>
                   {uploadFiles.map((f, idx) => (
                     <li key={f.name}>
-                      {uploadIsCompare && PCB_FILE.test(f.name) ? (uploadPcbFiles.indexOf(f) === 0 ? 'Older: ' : 'Newer: ') : ''}
-                      {f.name} · {(f.size / 1024).toFixed(1)} KB · {PCB_FILE.test(f.name) ? 'KiCad' : fileLabel(f.name)} · {preview[idx]?.summary} · {preview[idx]?.dimensions}
+                      {uploadIsCompare && preview[idx]?.format==='kicad' ? (uploadPcbFiles.indexOf(f) === 0 ? 'Older: ' : 'Newer: ') : ''}
+                      {f.name} · {(f.size / 1024).toFixed(1)} KB · {preview[idx]?.format==='kicad' ? 'KiCad' : fileLabel(f.name)} · {preview[idx]?.summary} · {preview[idx]?.dimensions}
                     </li>
                   ))}
                 </ul>
@@ -510,6 +512,7 @@ export default function ImportDrawer({ data, close, call, onApply, busy, error, 
                     onClick={() =>
                       onApply('upload', {
                         files: uploadFiles,
+                        formats:preview.map(p=>p.format),
                         newBoard: false,
                         confirmSameBoard: false,
                         singleView: !uploadIsCompare,

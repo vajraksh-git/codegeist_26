@@ -178,7 +178,9 @@ function client(actor) {
               .map((p) => [p, { havePermission: allow }]),
           ),
         });
-      if (endpoint === 'issue/HW-1/attachments') {
+      if (/^issue\/[^/]+\/attachments$/.test(endpoint)) {
+        const targetKey=endpoint.split('/')[1],target=targetKey===issue.key?issue:additionalIssues.get(targetKey);
+        if(!target||!allow)return reply({},404);
         const form = await new Response(opts.body, { headers: opts.headers }).formData(),
           added = [];
         for (const f of form.getAll('file')) {
@@ -187,7 +189,7 @@ function client(actor) {
           files.set(id, bytes);
           added.push({ id, filename: f.name, size: bytes.length });
         }
-        issue.fields.attachment.push(...added);
+        target.fields.attachment.push(...added);
         return reply(added);
       }
       if (endpoint.startsWith('attachment/content/'))

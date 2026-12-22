@@ -1,0 +1,30 @@
+solid local_tetrahedron_mm
+ facet normal 0 0 -1
+  outer loop
+   vertex -1 -1 0
+   vertex 0 1 0
+   vertex 1 -1 0
+  endloop
+ endfacet
+ facet normal 0 -1 1
+  outer loop
+   vertex -1 -1 0
+   vertex 1 -1 0
+   vertex 0 0 1.5
+  endloop
+ endfacet
+ facet normal 1 1 1
+  outer loop
+   vertex 1 -1 0
+   vertex 0 1 0
+   vertex 0 0 1.5
+  endloop
+ endfacet
+ facet normal -1 1 1
+  outer loop
+   vertex 0 1 0
+   vertex -1 -1 0
+   vertex 0 0 1.5
+  endloop
+ endfacet
+endsolid local_tetrahedron_mm

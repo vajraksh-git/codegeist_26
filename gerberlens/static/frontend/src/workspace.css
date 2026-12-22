@@ -119,3 +119,18 @@
 .document-project{padding:12px;overflow:auto}
 .stackup-visual{display:flex;flex-direction:column;gap:1px;border:1px solid var(--border);padding:2px;margin:8px 0}
 .schematic-drawing{touch-action:none;cursor:grab}
+.inspection-toolbar{display:flex;align-items:center;gap:3px;padding:4px;flex-wrap:wrap;justify-content:flex-end}
+.inspection-toolbar button{font-size:11px;min-height:27px;padding:3px 5px;margin:0;white-space:nowrap}
+.inspection-toolbar .panel-toggle{margin:0}
+.cad-shell .cad-stage{position:relative;background:#111a24}
+.cad-stage canvas{width:100%;height:100%;touch-action:none;display:block;cursor:grab}
+.cad-stage canvas:active{cursor:grabbing}
+.cad-error{position:absolute;top:8px;left:8px;right:8px}
+.cad-status{flex-wrap:wrap;align-items:center;gap:4px 10px}
+.model-status{position:relative;max-width:100%}
+.model-status[open]{max-height:130px;overflow:auto;flex-basis:100%}
+.model-issues p{overflow-wrap:anywhere}
+/* Keep the inspector toolbar available when collapsed without reserving a sidebar. */
+.workbench-collapsed{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+.workbench-collapsed .inspection-column{grid-column:1;grid-row:1;border:0;min-height:0}
+.workbench-collapsed .viewer{grid-column:1;grid-row:2;min-height:0}
