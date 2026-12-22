@@ -114,11 +114,17 @@ try:
         assert abs(measured_in-5/25.4)<0.008, measured_in
         page.keyboard.press('Escape')
         expect(page.locator('.viewer-status')).not_to_contain_text('Distance')
+        expect(page.locator('.orientation-badge')).to_contain_text('Top')
         button('Bottom').click()
         expect(button('Bottom')).to_have_attribute('aria-pressed','true')
+        expect(page.locator('.orientation-badge')).to_contain_text('Bottom (mirrored)')
         button('Reset view').click()
         expect(button('Top')).to_have_attribute('aria-pressed','true')
         page.get_by_label('Coordinate units').select_option('mm')
+        expect(button('Measure')).to_have_attribute('title', 'Measure distance (Esc to cancel)')
+        button('Layers').click()
+        expect(page.locator('.layer-panel')).to_be_visible()
+        button('Layers').click()
         button('Fullscreen').click()
         expect(button('Exit fullscreen')).to_be_visible()
         button('Exit fullscreen').click()
@@ -143,6 +149,14 @@ try:
         expect(page.get_by_text('Highlighted net: PA2',exact=False)).to_be_visible()
         button('Clear net').click()
         page.get_by_label('Find on board').fill('')
+        # Verify Escape clears component selection and Comments on canvas persists to localStorage.
+        expect(page.locator('.selected-pill')).to_contain_text('U1')
+        page.keyboard.press('Escape')
+        expect(page.locator('.selected-pill')).to_have_count(0)
+        page.get_by_label('Comments on canvas').uncheck()
+        assert page.evaluate("JSON.parse(localStorage.getItem('gerberlens.viewerPrefs.v1')).annotations") is False
+        page.get_by_label('Comments on canvas').check()
+        assert page.evaluate("JSON.parse(localStorage.getItem('gerberlens.viewerPrefs.v1')).annotations") is True
         with page.expect_download() as csv:
             button('Export BOM CSV').click()
         text=Path(csv.value.path()).read_text()
@@ -204,6 +218,12 @@ try:
         assert canvas.get_attribute("data-camera")==moved
         button("Locate").click()
         button("Fit").click()
+        # Verify Prev / Next change navigation updates counter and selection.
+        page.get_by_role("button",name="Next change",exact=True).click()
+        expect(page.locator(".change-stepper")).to_contain_text("/4")
+        page.get_by_role("button",name="Previous change",exact=True).click()
+        expect(page.locator(".change-stepper")).to_contain_text("/4")
+        page.locator(".finding-row").filter(has_text="U1").first.click()
         activity_calls=page.evaluate("window.invocations.slice(%d)" % before)
         assert activity_calls in ([],["live"]),activity_calls
         page.get_by_text("Comments (0 open / 0 total)",exact=True).click()

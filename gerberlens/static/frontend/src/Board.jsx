@@ -7,6 +7,20 @@ import { downloadBlob } from './viewer-export.mjs';
 const maskColors = { Green: '#14532d' };
 const diffColors = { added: '#22c55e', modified: '#f59e0b', moved: '#38bdf8', removed: '#ef4444' };
 const fabricationOrder = ['Copper', 'Solder mask', 'Paste', 'Silkscreen', 'Outline', 'Drill', 'Other artwork'];
+const Icon = ({ path }) => (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {path}
+  </svg>
+);
+const icons = {
+  measure: <><path d="M2 11l9-9 3 3-9 9H2v-3z" /><path d="M6 7l1.5 1.5M8.5 4.5L10 6" /></>,
+  layers: <><path d="M8 2L2 5.5 8 9l6-3.5L8 2z" /><path d="M2 8.5L8 12l6-3.5M2 11.5L8 15l6-3.5" /></>,
+  reset: <><path d="M3 8a5 5 0 1 0 1.5-3.6L3 6" /><path d="M3 2.5V6h3.5" /></>,
+  fullscreen: <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" />,
+  exitFullscreen: <path d="M6 2v4H2M10 2v4h4M14 10h-4v4M2 10h4v4" />,
+  save: <><path d="M8 2v8M5 7l3 3 3-3" /><path d="M2.5 11.5v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.5" /></>,
+  fit: <path d="M2.5 5.5V3a.5.5 0 0 1 .5-.5h2.5M10.5 2.5H13a.5.5 0 0 1 .5.5v2.5M13.5 10.5V13a.5.5 0 0 1-.5.5h-2.5M5.5 13.5H3a.5.5 0 0 1-.5-.5v-2.5" />,
+};
 function copperVisible(layers, toggles, copperLayers = ['F.Cu', 'B.Cu']) {
   return layers.some(layer => layer === '*.Cu' ? copperLayers.some(c => visible(c, toggles)) : isCopper(layer) && visible(layer, toggles));
 }
@@ -302,9 +316,16 @@ export default function Board(props) {
     const [x, y] = toScreen(camera.current, [part.x, part.y]);
     setT(prev => ({ ...prev, x: prev.x + paneWidth / 2 - x, y: prev.y + size.height / 2 - y }));
   }, [props.focus]);
+  const escState = useRef({});
+  escState.current = { measuring, pointsLen: points.length, maximized, fullscreen, selected: props.selected, onClearSelection: props.onClearSelection };
   useEffect(() => {
     const key = e => {
-      if (e.key === 'Escape') { cancel(); setMaximized(false); }
+      if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      const s = escState.current;
+      if (s.measuring || s.pointsLen > 0) { cancel(); return; }
+      if (s.maximized) { setMaximized(false); return; }
+      if (s.fullscreen) { document.exitFullscreen?.().catch(() => {}); return; }
+      if (s.selected && s.onClearSelection) s.onClearSelection();
     };
     const change = () => setFullscreen(document.fullscreenElement === wrapper.current);
     window.addEventListener('keydown', key);
@@ -428,19 +449,36 @@ export default function Board(props) {
   const end = points[1] || measurementCursor;
   const result = canMeasure && points.length && end ? measurement(points[0], end, props.board.format) : null;
   const position = cursor && sourcePoint(cursor, props.board.format);
+  const selectedPart = props.selected && props.board.components?.find(c => c.ref === props.selected);
+  const orientationLabel = bottom ? 'Bottom (mirrored)' : 'Top';
   return <div className={'board-shell' + (maximized ? ' maximized' : '')} ref={wrapper}>
     <div className="viewer-controls" aria-label="Board navigation">
-      <div className="view-strip">
-        <button aria-pressed={!bottom} onClick={() => props.onBottom(false)}>Top</button>
-        <button aria-pressed={bottom} onClick={() => props.onBottom(true)}>Bottom</button>
+      <div className="view-strip" role="group" aria-label="Board orientation">
+        <button aria-pressed={!bottom} title="View top side" onClick={() => props.onBottom(false)}>Top</button>
+        <button aria-pressed={bottom} title="View bottom side (mirrored)" onClick={() => props.onBottom(true)}>Bottom</button>
       </div>
       <label>Units <select aria-label="Coordinate units" value={units} onChange={e => props.onUnits(e.target.value)}><option value="mm">mm</option><option value="in">in</option></select></label>
-      <button disabled={!canMeasure} aria-pressed={measuring} onClick={() => {
-        if (measuring) cancel(); else { setPoints([]); setMeasuring(true); }
-      }}>Measure</button>
-      <button onClick={() => { fit(); cancel(); props.onBottom(false); }}>Reset view</button>
-      <button onClick={toggleFullscreen}>{fullscreen || maximized ? 'Exit fullscreen' : 'Fullscreen'}</button>
-      <button disabled={!size} onClick={exportPng}>Save image</button>
+      <div className="viewer-icon-bar" role="group" aria-label="Viewer tools">
+        <button className="icon-tool" disabled={!canMeasure} aria-pressed={measuring} aria-label="Measure"
+          title={canMeasure ? 'Measure distance (Esc to cancel)' : 'Unverified drill coordinate format — hide that layer to measure'}
+          onClick={() => { if (measuring) cancel(); else { setPoints([]); setMeasuring(true); } }}>
+          <Icon path={icons.measure} />
+        </button>
+        {props.onToggleLayers && (
+          <button className="icon-tool" aria-pressed={!!props.layersOpen} aria-label="Layers" title="Toggle layers and fabrication" onClick={props.onToggleLayers}>
+            <Icon path={icons.layers} />
+          </button>
+        )}
+        <button className="icon-tool" aria-label="Reset view" title="Reset view and orientation" onClick={() => { fit(); cancel(); props.onBottom(false); }}>
+          <Icon path={icons.reset} />
+        </button>
+        <button className="icon-tool" aria-label={fullscreen || maximized ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen || maximized ? 'Exit fullscreen (Esc)' : 'Fullscreen'} onClick={toggleFullscreen}>
+          <Icon path={fullscreen || maximized ? icons.exitFullscreen : icons.fullscreen} />
+        </button>
+        <button className="icon-tool" disabled={!size} aria-label="Save image" title="Save image (PNG)" onClick={exportPng}>
+          <Icon path={icons.save} />
+        </button>
+      </div>
     </div>
     <div className="stage">
       <canvas ref={canvas} data-camera={JSON.stringify(t)} aria-label="Interactive PCB artwork. Use Components for keyboard inspection."
@@ -448,14 +486,17 @@ export default function Board(props) {
         onPointerLeave={() => { setHover(null); setCursor(null); }} onPointerUp={pointerUp}
         onPointerCancel={() => { drag.current = null; }} onDoubleClick={() => { if (!measuring && !points.length) fit(); }}/>
       {hover && <div className="canvas-tooltip" role="tooltip">{hover}{componentCategory(hover) && ' · ' + componentCategory(hover)}</div>}
+      <div className="orientation-badge" aria-live="polite">{orientationLabel} · {bottom ? '←X' : 'X→'} {props.board.format === 'gerber' ? 'Y↑' : 'Y↓'}</div>
       <div className="navtools">
-        <button onClick={() => zoom(.8)} aria-label="Zoom out">−</button><span aria-label="Zoom percentage">{Math.round(t.zoom*100)}%</span>
-        <button onClick={() => zoom(1.25)} aria-label="Zoom in">+</button><button onClick={fit}>Fit</button>
+        <button onClick={() => zoom(.8)} aria-label="Zoom out" title="Zoom out">−</button><span aria-label="Zoom percentage">{Math.round(t.zoom*100)}%</span>
+        <button onClick={() => zoom(1.25)} aria-label="Zoom in" title="Zoom in">+</button>
+        <button className="nav-fit" onClick={fit} aria-label="Fit" title="Fit board to view"><Icon path={icons.fit} /></button>
       </div>
       {props.children}
     </div>
     <div className="viewer-status">
       <span>{canMeasure ? (position ? 'X ' + displayLength(position[0],units) + ' · Y ' + displayLength(position[1],units) + ' ' + units : 'X — · Y — ' + units) : 'Unverified drill coordinate format. Hide that layer to measure.'}</span>
+      {props.selected && <span className="selected-pill">Selected: <strong>{props.selected}</strong>{selectedPart?.value ? ' · ' + selectedPart.value : ''}{props.onClearSelection && <button type="button" aria-label="Clear selection" title="Clear selection (Esc)" onClick={props.onClearSelection}>×</button>}</span>}
       {measuring && <span role="status">{points.length ? 'Select second point' : 'Select first point'} · Esc to cancel</span>}
       {result && <span role="status">Distance {displayLength(result.distance,units)} {units} · ΔX {displayLength(result.dx,units)} · ΔY {displayLength(result.dy,units)} <button onClick={cancel}>Clear</button></span>}
     </div>

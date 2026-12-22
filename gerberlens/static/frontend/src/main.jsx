@@ -16,7 +16,32 @@ const emptyList = Object.freeze([]);
 const emptyMap = Object.freeze({});
 const boardChangeEvent = 'gerberlens-board-files-changed';
 
-const viewerPreferences = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {} };
+const PREFS_KEY = 'gerberlens.viewerPrefs.v1';
+const defaultPrefs = { layers: {}, artworkVisibility: {}, bottom: false, units: 'mm', annotations: true, corrections: {} };
+function loadViewerPreferences() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { ...defaultPrefs };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { ...defaultPrefs };
+    return {
+      layers: parsed.layers && typeof parsed.layers === 'object' ? parsed.layers : {},
+      artworkVisibility: parsed.artworkVisibility && typeof parsed.artworkVisibility === 'object' ? parsed.artworkVisibility : {},
+      bottom: typeof parsed.bottom === 'boolean' ? parsed.bottom : false,
+      units: parsed.units === 'in' ? 'in' : 'mm',
+      annotations: typeof parsed.annotations === 'boolean' ? parsed.annotations : true,
+      corrections: parsed.corrections && typeof parsed.corrections === 'object' ? parsed.corrections : {},
+    };
+  } catch {
+    return { ...defaultPrefs };
+  }
+}
+function saveViewerPreferences(prefs) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch { /* Storage may be unavailable in restricted iframes. */ }
+}
+const viewerPreferences = loadViewerPreferences();
 async function call(name, input = {}) {
   // Bound abandoned reads without cancelling or retrying a mutation.
   const read = ['panel','file-details','hub','live'].includes(name);
@@ -161,7 +186,8 @@ function Review({issueKey,projectKey='',inModal=false,startImport=false,boardNam
   const refreshLock=useRef(false),commentRequest=useRef(null),taskSubmitLock=useRef(false);
   const [bottom,setBottom]=useState(viewerPreferences.bottom),[units,setUnits]=useState(viewerPreferences.units),[annotations,setAnnotations]=useState(viewerPreferences.annotations),[net,setNet]=useState(''),[corrections,setCorrections]=useState(viewerPreferences.corrections);
   const [artworkVisibility,setArtworkVisibility]=useState(viewerPreferences.artworkVisibility);
-  useEffect(()=>{Object.assign(viewerPreferences,{layers,artworkVisibility,bottom,units,annotations,corrections});},[layers,artworkVisibility,bottom,units,annotations,corrections]);
+  const [layersOpen,setLayersOpen]=useState(false);
+  useEffect(()=>{const next={layers,artworkVisibility,bottom,units,annotations,corrections};Object.assign(viewerPreferences,next);saveViewerPreferences(next);},[layers,artworkVisibility,bottom,units,annotations,corrections]);
   const lock=useRef(false), epoch=useRef(0), mounted=useRef(true);
   const identity=data?.boardId?{boardId:data.boardId,a:data.ids?.a||null,b:data.ids?.b||null,...(!data.ids?.a&&!data.ids?.b&&data.ids?.art?{art:data.ids.art}:{})}:undefined;
   const boards=data?.boards || emptyMap, changeSet=data?.diff || emptyList;
@@ -462,6 +488,16 @@ function Review({issueKey,projectKey='',inModal=false,startImport=false,boardNam
   const loaded=!!data?.boards;
   const empty=!data?false:!data.boards;
   const inlineImportError=error&&(empty||activeTab==='Files');
+  const clearSelection=()=>{setSelected('');setSelectedField('');setNet('');setLocate(null);};
+  const activeChangeIndex=changes.findIndex(c=>c.ref===selected&&c.field===selectedField);
+  const stepChange=delta=>{
+    if(!changes.length)return;
+    const base=activeChangeIndex>=0?activeChangeIndex:(delta>0?-1:0);
+    const nextIndex=(base+delta+changes.length)%changes.length;
+    const target=changes[nextIndex];
+    pick(target.ref,target.field);
+    setLocate({ref:target.ref,baseline:false});
+  };
   return <main className="comparison">
     <div className="workspace-sticky">
       <header className="workspace-header"><div><span className="eyebrow"><Ticket id={issueKey}/></span><h1>{loaded?(friendlyName(semantic?.name || board?.name)||boardName||'PCB Viewer'):empty?'Open PCB':'Loading PCB…'}</h1>
@@ -482,9 +518,9 @@ function Review({issueKey,projectKey='',inModal=false,startImport=false,boardNam
         <section className="viewer">
           <div className="section-head"><h2>Board</h2><div className="view-strip" aria-label="Board views">{[['a',revisionLabel(boards.a?.name)],['b',revisionLabel(boards.b?.name)],['overlay','Compare'],['split','Side by side']].filter(([m])=>['overlay','split'].includes(m)?boards.a&&boards.b:boards[m]).map(([m,label])=><button key={m} aria-pressed={actualMode===m} onClick={()=>chooseMode(m)}>{label}</button>)}</div></div>
           {comparable&&actualMode!=='art'&&<p className="comparison-sources"><strong>Before</strong> {boards.a.name} <span>→</span> <strong>After</strong> {boards.b.name}</p>}
-          {board?<Suspense fallback={<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>}><Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} cameraBounds={cameraBounds} old={actualMode==='overlay'?boards.a:null} sideBySide={split?boards.a:null} baselinePins={baselinePins} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?emptyList:pins} onSelect={(ref,baseline)=>pick(ref,'',baseline)}/></Suspense>:<p className="empty-stage">No fabrication files associated with this version. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
+          {board?<Suspense fallback={<div className="board-skeleton" role="status" aria-label="Loading board"><span/><span/><span/></div>}><Board key={JSON.stringify(data.ids)} revisionKey={JSON.stringify(data.ids)} board={board} cameraBounds={cameraBounds} old={actualMode==='overlay'?boards.a:null} sideBySide={split?boards.a:null} baselinePins={baselinePins} diff={changeSet} selected={selected} focus={locate} focusChanges={focusChanges} toggles={layerToggles} layerOverrides={layerOverrides} bottom={bottom} onBottom={setBottom} units={units} onUnits={setUnits} net={net} pins={actualMode==='art'||!annotations?emptyList:pins} layersOpen={layersOpen} onToggleLayers={()=>setLayersOpen(v=>!v)} onClearSelection={clearSelection} onSelect={(ref,baseline)=>pick(ref,'',baseline)}/></Suspense>:<p className="empty-stage">No fabrication files associated with this version. <button onClick={()=>{setWorkspaceTab('Files');setPanelCollapsed(false)}}>Choose fabrication files</button></p>}
           <div className="viewer-footer">{net&&<span>Highlighted net: {net} <button onClick={()=>setNet('')}>Clear net</button></span>}{board?.format==='kicad'&&<label><input type="checkbox" checked={annotations} onChange={e=>setAnnotations(e.target.checked)}/>Comments on canvas</label>}{(actualMode==='overlay'||split)&&<><span className="legend"><i className="added"/>Added <i className="modified"/>Modified <i className="moved"/>Moved <i className="removed"/>Removed</span><label><input type="checkbox" checked={focusChanges} onChange={e=>setFocusChanges(e.target.checked)}/>Show changes only</label></>}
-            <details><summary>Layers and fabrication</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
+            <details open={layersOpen} onToggle={e=>setLayersOpen(e.currentTarget.open)}><summary>Layers and fabrication</summary>{boards.art&&<button onClick={()=>chooseMode(actualMode==='art'?(boards.a&&boards.b?'overlay':boards.b?'b':'a'):'art')}>{actualMode==='art'?'Return to PCB':'Gerber fabrication'}</button>}
               <Suspense fallback={<p>Loading layers…</p>}><LayerPanel layers={layerEntries} toggles={layerToggles} onToggle={updateLayerToggles} onCorrection={correctLayer}/></Suspense>
               {board?.warnings?.length>0&&<details><summary>Parser notes ({board.warnings.length})</summary>{board.warnings.map(w=><p key={w}>{w}</p>)}</details>}</details>
           </div>
@@ -492,7 +528,7 @@ function Review({issueKey,projectKey='',inModal=false,startImport=false,boardNam
         </section>
         <div className="inspection-column"><button className="panel-toggle" aria-expanded={!panelCollapsed} aria-controls="workspace-panel" onClick={()=>setPanelCollapsed(v=>!v)}>{panelCollapsed?'Show panel':'Hide panel'}</button><aside hidden={panelCollapsed} className="inspection-panel" id="workspace-panel" role="tabpanel" aria-labelledby={'workspace-tab-'+activeTab}>
           {activeTab==='Viewer'&&<><h2>Inspector</h2>{boardSearchBar}{viewerSearchList}{selectedDetails||(!boardQuery.trim()&&<p className="muted">Select a component on the board, or search above by reference, value, footprint, part, or net.</p>)}</>}
-          {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2>{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div>{boardSearchBar}<div className="filters"><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
+          {activeTab==='Changes'&&<><div className="section-head"><h2>Changes <span className="count">{changeSet.length}</span></h2><div className="actions">{changes.length>0&&<div className="change-stepper" role="group" aria-label="Step through changes"><button type="button" className="quiet" aria-label="Previous change" title="Previous change" onClick={()=>stepChange(-1)}>← Prev</button><span className="count">{activeChangeIndex>=0?(activeChangeIndex+1)+'/'+changes.length:changes.length}</span><button type="button" className="quiet" aria-label="Next change" title="Next change" onClick={()=>stepChange(1)}>Next →</button></div>}{actualMode!=='overlay'&&<button onClick={()=>chooseMode('overlay')}>Show overlay</button>}</div></div>{boardSearchBar}<div className="filters"><select aria-label="Change category" value={filter} onChange={e=>setFilter(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{selectedDetails}{changes.map((c,i)=><button key={c.ref+c.field+i} className={'finding-row '+(selected===c.ref&&selectedField===c.field?'chosen':'')} onClick={()=>pick(c.ref,c.field)}><span className={'ref-tag '+c.kind}>{c.ref}</span><span><strong>{titleFor(c)}</strong><small>{c.before} → <b>{c.after}</b>{category(c)==='Position changed'?' mm':''}</small></span></button>)}{!changes.length&&<p className="muted">{changeSet.length?'No matching changes.':'No supported changes detected.'}</p>}</>}
           {activeTab==='Components'&&<><div className="section-head"><h2>Components <span className="count">{components.length}</span></h2>{components.length>0&&<button onClick={()=>downloadBlob(new Blob([bomCsv(inspectionBoard)],{type:"text/csv;charset=utf-8"}),inspectionBoard.name+"-bom.csv")}>Export BOM CSV</button>}</div>{boardSearchBar}{selectedDetails}{components.length?<table className="component-table"><thead><tr><th>Ref</th><th>Value</th><th>Footprint</th></tr></thead><tbody>{filteredComponents.map(c=>{const match=componentMatchMap.get(c.ref);return <tr key={c.ref} className={selected===c.ref?'selected-row':''}><td><button className="ticket" aria-pressed={selected===c.ref} onClick={()=>pick(c.ref,'',split&&inspectBaseline)}>{c.ref}</button>{match&&boardQuery.trim()&&<small className="match-hint">{match.matchedFields.join(', ')}</small>}</td><td>{c.value}</td><td>{c.footprint}</td></tr>;})}</tbody></table>:<p className="muted">Component and net metadata are unavailable for Gerber-only files.</p>}{components.length>0&&!filteredComponents.length&&<p className="muted">No matching components for “{boardQuery.trim()}”.</p>}</>}
           {activeTab==='Activity'&&<><div className="section-head"><h2>Activity</h2><div className="actions">{refreshButton}</div></div><small>{openCount} open / {comments.length} comments{refreshedAt?' · Updated '+refreshedAt.toLocaleTimeString():''}</small>{live?.parent&&<p className="parent-work">Jira issue: <Ticket id={live.parent.key}/> {live.parent.summary}{live.parent.status?' · '+live.parent.status:''}</p>}<h3>Comments</h3>{comments.length?comments.map(commentCard):<p className="muted">{refreshing&&!live?'Loading comments…':'No comments yet.'}</p>}<div className="comment-composer"><label>Comment location<select aria-label="Comment location" value={selected||'BOARD'} disabled={!!busy} onChange={e=>pick(e.target.value==='BOARD'?'':e.target.value)}><option value="BOARD">Board</option>{selected&&!components.some(c=>c.ref===selected)&&<option value={selected}>{selected}</option>}{components.map(c=><option key={c.ref}>{c.ref}</option>)}</select></label>{composer}</div><h3>Jira tasks</h3><LinkedWork items={work}/>{(general.length>0||legacyPins.length>0)&&<details><summary>General Jira tasks and earlier comments</summary><p className="muted">These items have no verified association with this comparison.</p><LinkedWork items={general}/>{legacyPins.map(p=><p key={p.number}>{p.componentRef} · {p.note}{p.task&&<Ticket id={p.task}/>}</p>)}</details>}</>}
           {activeTab==='Files'&&<>{filesError?<p role="alert">{filesError} <button onClick={()=>setFileRetry(n=>n+1)}>Retry files</button></p>:!fileDetails&&!data.revisions&&<p role="status">Loading saved versions…</p>}<ImportDrawer inline data={{...data,...fileDetails,files:live?.files||data.files}} call={(name,args)=>call(name,{...args,issueKey})} onApply={mutate} busy={busy} error={error}/><details><summary>Source details</summary><p>{boards.a?.name}</p><p>{boards.b?.name}</p>{data.library?.map(f=><button className="ticket" key={f.id} onClick={()=>openSource(f.pageId)}>{f.pageTitle} ↗</button>)}</details></>}
