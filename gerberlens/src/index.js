@@ -5,6 +5,7 @@ import { installationSites } from './site.js';
 import { listSources, specContracts, pageHardware, selectionIds, sourcesVisible } from './confluence.js';
 import { stageChunk, finishUpload } from './uploads.js';
 import Resolver from '@forge/resolver';
+import {personalResolvers} from './personal.js';
 import { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { diffBoards, boardSummary, adfText } from './pcb/review.mjs';
@@ -36,6 +37,7 @@ import {
 import { observed, requirement, releasePolicy, hash } from './assurance.mjs';
 
 const resolver = new Resolver();
+personalResolvers(resolver);
 const active = (boards) => boards.b || boards.a || boards.art;
 const differences = (boards) => diffBoards(boards.a, boards.b, true);
 const sameSources = (a, b) => ['a', 'b', 'art'].every(slot => (a?.[slot] ?? null) === (b?.[slot] ?? null));

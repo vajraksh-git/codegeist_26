@@ -99,8 +99,9 @@ const kvs = {
     };
   },
   transact() {
-    const entries = [];
+    const entries = [],deletes=[];
     return {
+      delete(k){deletes.push(k);return this;},
       set(k, v) {
         entries.push([k, v]);
         return this;
@@ -108,6 +109,7 @@ const kvs = {
       async execute() {
         if(failAssociation&&entries.some(([k])=>k.startsWith('review-work:'))){failAssociation=false;throw Error('Association write failed');}
         entries.forEach(([k, v]) => rows.set(k, v));
+        deletes.forEach(k=>rows.delete(k));
       },
     };
   },
@@ -255,7 +257,7 @@ registerHooks({
 });
 const api = await import('../src/index.js');
 const ctx = { principal: { accountId: 'actor-id' } };
-const panel = async(functionKey, payload = {}, projectOnly = false, issueContext = issue.key, modalBoardKey) => {
+const panel = async(functionKey, payload = {}, projectOnly = false, issueContext = issue.key, modalBoardKey, actorId='actor-id') => {
   if(functionKey==='fixture-import'){
     const selection={};
     for(const [slot,name] of Object.entries({a:'PowerCtrl_RevA.kicad_pcb',b:'PowerCtrl_RevB.kicad_pcb',art:'PowerCtrl_Profile.gko'})){
@@ -270,13 +272,13 @@ const panel = async(functionKey, payload = {}, projectOnly = false, issueContext
     {
       call: { functionKey, payload },
       context: {
-        accountId:'actor-id',
+        accountId:actorId,
         siteUrl: 'https://jira.invalid',
         extension: { project: issue.fields.project, ...(projectOnly ? {} : { issue: { key: issueContext },
           ...(modalBoardKey ? {modal:{boardKey:modalBoardKey}} : {}) }) },
       },
     },
-    ctx,
+    {principal:{accountId:actorId}},
   );
 };
 

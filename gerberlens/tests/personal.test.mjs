@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {panel} from './forge-fixture.mjs';
+const call=(actor,name,input={})=>panel(name,input,true,undefined,undefined,actor);
+test('personal source is private, shares are explicit and revocable, and unrelated Jira context grants nothing',async()=>{
+  const data=(await readFile(new URL('../samples/PowerCtrl_RevA.kicad_pcb',import.meta.url))).toString('base64');
+  const saved=await call('owner-account','personal-save',{name:'personal.kicad_pcb',data});
+  assert.ok(saved.data?.id,saved.error);
+  const id=saved.data.id;
+  assert.ok((await call('owner-account','personal-open',{id})).data.sourcePack);
+  assert.match((await call('other-account','personal-open',{id})).error,/permission denied/);
+  assert.equal((await call('other-account','personal-list')).data.boards.length,0);
+  assert.match((await call('other-account','personal-share',{id,accountId:'third-account',confirmed:true})).error,/permission denied/);
+  assert.match((await call('owner-account','personal-share',{id,accountId:'other-account'})).error,/Confirm/);
+  assert.ok((await call('owner-account','personal-share',{id,accountId:'other-account',confirmed:true})).data.shared);
+  assert.equal((await call('other-account','personal-list')).data.boards[0].owner,false);
+  assert.ok((await call('other-account','personal-open',{id})).data.sourcePack);
+  assert.equal((await call('owner-account','personal-share',{id,accountId:'other-account',confirmed:true,revoke:true})).data.shared,false);
+  assert.match((await call('other-account','personal-open',{id})).error,/permission denied/);
+  assert.equal((await call('other-account','personal-list')).data.boards.length,0);
+});

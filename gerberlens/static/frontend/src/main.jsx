@@ -1,18 +1,21 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { events, router, view, Modal, NavigationTarget } from '@forge/bridge';
 import './style.css';
+const PersonalLibrary=lazy(()=>import('./PersonalLibrary'));
 import ReviewWorkspace from './ReviewWorkspace';
 import { boardChangeEvent, call, friendlyName, revisionLabel } from './review-api';
 
 function Hub({projectKey}) {
   const [data,setData]=useState(null),[selected,setSelected]=useState(''),[error,setError]=useState('');
   const geometryCache=useRef(new Map());
+  const [personal,setPersonal]=useState(false);
   const refresh=()=>call('hub',{compact:true}).then(r=>{setData(r);setError('')}).catch(e=>setError(e.message));
   useEffect(()=>{refresh();},[]);
+  if(personal)return <PersonalLibrary onBack={()=>{setPersonal(false);refresh();}}/>;
   if(selected) return <main className="hardware-page"><button className="back-link" onClick={()=>{setSelected('');refresh();}}>← Project boards</button>
     <ReviewWorkspace key={selected} issueKey={selected} projectKey={projectKey} geometryCache={geometryCache.current} boardName={friendlyName(data?.boards.find(board=>board.issueKey===selected)?.name)}/></main>;
-  return <main className="hardware-list"><header className="library-header"><h1>Project boards</h1><span>{projectKey}</span></header>
+  return <main className="hardware-list"><header className="library-header"><h1>Project boards</h1><button onClick={()=>setPersonal(true)}>My boards</button><span>{projectKey}</span></header>
     {error && <p role="alert">{error} <button onClick={refresh}>Retry</button></p>}
     {data?.unavailableCount>0 && <p role="status">Some boards couldn’t be checked. <button onClick={refresh}>Retry</button></p>}
     {!data ? <p>Loading boards…</p> : data.boards.length===0 ? <p className="muted">No boards yet. Open a PCB from a Jira issue to get started.</p> :
