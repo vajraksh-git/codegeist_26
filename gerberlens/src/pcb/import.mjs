@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import gerberParser from 'gerber-parser';
 import gerberPlotter from 'gerber-plotter';
+import {odbEntry,parseOdbArchive} from './odb.mjs';
 import { layerKind } from './layers.mjs';
 import { bounds, parseKiCad } from './kicad.mjs';
 
@@ -87,9 +88,10 @@ export async function parseFile(name, bytes) {
       unzipSync(bytes, {
         filter: (entry) => {
           if (++archiveEntries > 512) throw Error('ZIP contains too many entries.');
-          if (!isArtwork(entry.name) || entry.name.startsWith('__MACOSX/')) return false;
+          if (entry.name.startsWith('__MACOSX/') || (!isArtwork(entry.name)&&!odbEntry(entry.name))) return false;
+          if(entry.name.includes('\\')||entry.name.startsWith('/')||entry.name.split('/').includes('..')||/^[A-Za-z]:/.test(entry.name))throw Error('Unsafe archive entry path.');
           total += entry.originalSize;
-          if (++count > 32 || total > MAX_FILE)
+          if (++count > 33 || total > MAX_FILE)
             throw Error('A ZIP may contain up to 32 Gerber layers totalling 12 MiB.');
           return true;
         },
@@ -97,9 +99,12 @@ export async function parseFile(name, bytes) {
     );
   } else if (isArtwork(name)) entries = [[name, bytes]];
   else throw Error('Unsupported hardware file: ' + name);
-  if (!entries.length) throw Error('No supported Gerber layers in ' + name);
+  if (!entries.length) throw Error('No supported fabrication layers in ' + name);
   if (entries.reduce((total, [, data]) => total + data.length, 0) > MAX_FILE)
     throw Error('Extracted fabrication data exceeds 12 MiB.');
+  const odb=parseOdbArchive(name,entries);
+  if(odb)return odb;
+  if(entries.length>32)throw Error('Choose at most 32 fabrication layers.');
   const layers = [];
   for (const [filename, data] of entries) layers.push({ ...await parseLayer(filename, data), sourceName: name });
   return {
